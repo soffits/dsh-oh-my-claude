@@ -2,6 +2,7 @@
 // and the permission control it puts in place of dsh's in a Claude session (`permissionControl`).
 // Both are plugin config keys the server reports at `GET /ui-parts` (src/adapter/ui-parts.ts).
 import type { UiParts } from "../adapter/ui-parts.js";
+import { isRec } from "../decode.js";
 import { ROUTE, readJson } from "./shared.js";
 
 /** What a box with neither key set mounts: both controls, as before the keys existed. */
@@ -29,7 +30,9 @@ export function readUiParts(
 function storedUiParts(): UiParts {
   try {
     const raw = window.localStorage.getItem(KEY);
-    return readUiParts(raw ? JSON.parse(raw) : null);
+    const stored: unknown = raw ? JSON.parse(raw) : null;
+
+    return readUiParts(isRec(stored) ? stored : null);
   } catch {
     return UI_PARTS_DEFAULT;
   }
@@ -43,14 +46,17 @@ function fetchUiParts(): Promise<UiParts | undefined> {
     .then((body) => {
       const parts = readUiParts(body);
       known = parts;
+
       try {
         window.localStorage.setItem(KEY, JSON.stringify(parts));
       } catch {
         // Not stored: the next load guesses the defaults again and corrects itself the same way.
       }
+
       return parts;
     })
     .catch(() => undefined);
+
   return pending;
 }
 
@@ -66,10 +72,13 @@ export function watchUiParts(apply: (parts: UiParts) => void): () => void {
   const first = known ?? storedUiParts();
   apply(first);
   void fetchUiParts().then((parts) => {
-    if (!live || !parts) return;
-    if (parts.panel !== first.panel || parts.permissionControl !== first.permissionControl)
-      apply(parts);
+    const changed =
+      parts !== undefined &&
+      (parts.panel !== first.panel || parts.permissionControl !== first.permissionControl);
+
+    return live && changed && apply(parts);
   });
+
   return () => {
     live = false;
   };

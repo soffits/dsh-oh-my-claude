@@ -5,13 +5,16 @@
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { PEOPLE_INSTRUCTIONS } from "../compact-retain.js";
+import { objectOf, parseJson } from "../test-context.js";
 import { AUTO_COMPACT_HOOKS, buildArgs } from "./cli.js";
 import { Config } from "./config.js";
 
-const settingsOf = (args: string[]) => {
+const settingsOf = (args: Array<string>) => {
   const i = args.indexOf("--settings");
-  return i === -1 ? undefined : JSON.parse(args[i + 1] ?? "");
+
+  return i === -1 ? undefined : objectOf(parseJson(args[i + 1] ?? ""));
 };
+
 const flags = new Set(["--settings", "--setting-sources", "--strict-mcp-config"]);
 
 for (const isolate of [false, true]) {
@@ -21,16 +24,24 @@ for (const isolate of [false, true]) {
     AUTO_COMPACT_HOOKS,
     `a session's process carries the hook (isolate ${isolate})`,
   );
-  if (isolate) assert.equal(settings.autoMemoryEnabled, false, "isolate's own settings stay");
+
+  if (isolate) {
+    assert.equal(settings.autoMemoryEnabled, false, "isolate's own settings stay");
+  }
 }
+
 assert.equal(
   settingsOf(buildArgs({ model: "m", config: Config({}), flags, purpose: "session-title" }))?.hooks,
   undefined,
   "a side call runs no hook",
 );
+
 const rule = AUTO_COMPACT_HOOKS.PreCompact[0];
+
 assert.equal(rule?.matcher, "auto", "the manual /compact already passes the text as its argument");
+
 const command = rule?.hooks[0]?.command ?? "";
+
 assert.equal(
   execFileSync("sh", ["-c", command], { encoding: "utf8" }),
   PEOPLE_INSTRUCTIONS,

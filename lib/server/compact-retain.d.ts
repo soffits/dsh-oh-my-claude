@@ -36,7 +36,8 @@ export declare function compactInstructions(text: string, budget: number): strin
 export declare const PEOPLE_INSTRUCTIONS: string;
 /** The whole `/compact` argument: the people section, then each further note there is, in order
  *  (the verbatim-tail note, what the model asked to keep). */
-export declare const summaryInstructions: (...notes: (string | undefined)[]) => string;
+export declare const summaryInstructions: (...notes: Array<string | undefined>) => string;
+/** The boundary row as the CLI wrote it; only the metadata is touched. */
 /** The replacement for the compaction's boundary row, or why there is none. `start` and `end`
  *  are the boundary line's character range in the text it was found in, newline excluded. */
 export type BoundaryEdit = {

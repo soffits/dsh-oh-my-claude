@@ -62,15 +62,16 @@ export const ISOLATED_ENV = {
  * are at their defaults, so a spec on a default config keys exactly as it did before they existed.
  */
 export function engineDigest(config: {
-  builtinTools: readonly string[];
+  builtinTools: ReadonlyArray<string>;
   toolLoading: string;
-  deferTools?: readonly string[];
+  deferTools?: ReadonlyArray<string>;
   isolate: boolean;
   thinkingDisplay?: string;
 }): string | undefined {
   const { builtinTools, toolLoading, isolate } = config;
   const deferTools = config.deferTools ?? [];
   const thinking = config.thinkingDisplay ?? "";
+
   const plain =
     builtinTools.length === 1 &&
     builtinTools[0] === "default" &&
@@ -78,13 +79,22 @@ export function engineDigest(config: {
     !isolate &&
     deferTools.length === 0 &&
     thinking === "";
-  if (plain) return undefined;
-  const parts: unknown[] =
+
+  if (plain) {
+    return undefined;
+  }
+
+  const parts: Array<unknown> =
     thinking === ""
       ? [builtinTools, toolLoading, isolate]
       : [builtinTools, toolLoading, isolate, thinking];
-  if (deferTools.length > 0) parts.push(deferTools);
+
+  if (deferTools.length > 0) {
+    parts.push(deferTools);
+  }
+
   const text = JSON.stringify(parts);
+
   return createHash("sha256").update(text).digest("hex").slice(0, 16);
 }
 
