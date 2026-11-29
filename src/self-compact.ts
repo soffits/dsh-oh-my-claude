@@ -4,6 +4,7 @@
 // compact at a break of its own choosing avoids being cut off mid-task.
 
 import z from "@deepseek-ai/schemastery";
+import { stringOf } from "./decode.js";
 import type { JsonValue } from "./dsh.js";
 
 /** How full one session's context is, in tokens. `auto` is where automatic compaction fires,
@@ -40,11 +41,14 @@ export function compactTool<A>(run: (agent: A, keep: string) => Promise<string>)
     output: {
       schema: { type: "string" },
       render: (_args: Record<string, JsonValue>, value: JsonValue) => [
-        { type: "text", text: String(value) },
+        { type: "text", text: stringOf(value) ?? JSON.stringify(value) },
       ],
     },
     async execute(args: Record<string, JsonValue>, exec: { agent?: A }): Promise<string> {
-      if (exec.agent === undefined) throw new Error(`${COMPACT_TOOL} needs a calling agent`);
+      if (exec.agent === undefined) {
+        throw new Error(`${COMPACT_TOOL} needs a calling agent`);
+      }
+
       return run(exec.agent, CompactArgs(args).keep.trim());
     },
   };
@@ -52,8 +56,14 @@ export function compactTool<A>(run: (agent: A, keep: string) => Promise<string>)
 
 /** A token count as people read it: 412k, 1M, 1.05M. */
 export function tokensText(n: number): string {
-  if (n >= 1_000_000) return `${Number((n / 1_000_000).toFixed(2))}M`;
-  if (n >= 1000) return `${Math.round(n / 1000)}k`;
+  if (n >= 1_000_000) {
+    return `${Number((n / 1_000_000).toFixed(2))}M`;
+  }
+
+  if (n >= 1000) {
+    return `${Math.round(n / 1000)}k`;
+  }
+
   return String(Math.round(n));
 }
 
@@ -63,6 +73,7 @@ const pct = (part: number, whole: number) => Math.round((part / whole) * 100);
 /** One line on how full the context is and where automatic compaction fires. */
 export function fillText(fill: ContextFill): string {
   const used = `${tokensText(fill.used)} of ${tokensText(fill.window)} tokens (${pct(fill.used, fill.window)}%)`;
+
   return fill.auto === undefined
     ? `Context in use: ${used}; no automatic compaction.`
     : `Context in use: ${used}; automatic compaction at ${pct(fill.auto, fill.window)}%.`;
@@ -101,4 +112,4 @@ export const keepInstructions = (keep: string): string | undefined =>
     ? undefined
     : "The assistant asked for this compaction and wrote what must survive it, quoted at the end " +
       "of these instructions. It is put back word for word right after your summary, so do not " +
-      `copy it, but keep in the summary what is needed to act on it. The text: ${keep.replace(/\s+/g, " ")}`;
+      `copy it, but keep in the summary what is needed to act on it. The text: ${keep.replaceAll(/\s+/g, " ")}`;

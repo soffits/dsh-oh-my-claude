@@ -8,19 +8,25 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import type { PluginContext } from "../dsh.js";
+import type { JsonValue } from "../dsh.js";
 import { ClaudeProcess } from "../process.js";
+import { fakePluginContext, fakePrep, stepSession, userTurn } from "../test-context.js";
 import { ClaudeCodeAdapter } from "./class.js";
 import { Config } from "./config.js";
 
 const stateDir = mkdtempSync(join(tmpdir(), "omc-prompt-behind-turn-"));
-const tick = () => new Promise((r) => setTimeout(r, 10));
+
+const tick = () =>
+  new Promise((r) => {
+    setTimeout(r, 10);
+  });
 
 /** A real process over fake pipes; `onPrompt` runs when a prompt reaches its stdin. */
 function liveProc(onPrompt: (out: PassThrough) => void) {
   const stdout = new PassThrough();
   const stdin = new PassThrough();
   stdin.on("data", () => onPrompt(stdout));
+
   const proc = new ClaudeProcess({
     args: [],
     cwd: "/tmp",
@@ -41,10 +47,12 @@ function liveProc(onPrompt: (out: PassThrough) => void) {
       terminate() {},
     }),
   });
-  const print = async (frame: object) => {
+
+  const print = async (frame: JsonValue) => {
     stdout.write(`${JSON.stringify(frame)}\n`);
     await tick();
   };
+
   return { proc, print };
 }
 
@@ -52,6 +60,7 @@ const say = (id: string, text: string) => ({
   type: "assistant",
   message: { id, role: "assistant", content: [{ type: "text", text }] },
 });
+
 const done = (text: string) => ({
   type: "result",
   subtype: "success",
@@ -90,44 +99,42 @@ const done = (text: string) => ({
       say("m2", "picking up where I was"),
       done("picking up where I was"),
     ];
-    for (const l of lines) out.write(`${JSON.stringify(l)}\n`);
+
+    for (const l of lines) {
+      out.write(`${JSON.stringify(l)}\n`);
+    }
   });
+
   await print(say("m1", "I've been cut off"));
-  const session = {
-    header: { version: 0 },
-    snapshotEvents: () => [
-      { type: "turn/start", data: { turn: 2 } },
-      { type: "step/start", data: { step: 1 } },
-    ],
-    append: () => ({ seq: 1 }),
-  };
-  // SAFETY: partial fakes; the step reads the session's log and nothing else of the context
-  const ctx = { on() {}, sessions: { get: () => session } } as unknown as PluginContext;
+
+  // The step reads the session's log and nothing else of the context.
+  const session = stepSession();
+
+  const ctx = fakePluginContext({
+    on() {},
+    sessions: { get: () => session },
+    agents: { get: () => undefined },
+  });
+
   const a = new ClaudeCodeAdapter(ctx, Config({ resume: true }));
   a.stateDir = stateDir;
-  const prep = {
-    input: "continue\n",
-    spec: { model: "m" },
-    cwd: "/tmp",
-    session: undefined,
-    args: [],
-  };
-  // SAFETY: the fakes below stand in for acquiring the process and its side channels
-  const loose = a as unknown as Record<string, unknown>;
-  loose.acquire = async () => ({ prep, proc });
-  loose.reconnectIfStale = async () => {};
-  loose.watchTranscript = async () => {};
-  loose.pumpMirror = async () => {};
-  const options = {
-    sessionId: "child",
-    model: "m",
-    messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }],
-    signal: new AbortController().signal,
-  };
-  const drawn: string[] = [];
-  // SAFETY: the options above are the fields a step reads
-  for await (const chunk of a.stream(options as unknown as Parameters<typeof a.stream>[0]))
+
+  const prep = fakePrep({ input: "continue\n" });
+
+  // These stand in for acquiring the process and its side channels.
+  a.acquire = async () => ({ prep, proc });
+  a.reconnectIfStale = async () => {};
+
+  a.watchTranscript = async () => {};
+
+  a.pumpMirror = async () => {};
+
+  const drawn: Array<string> = [];
+
+  for await (const chunk of a.stream(userTurn("child", "continue"))) {
     drawn.push(JSON.stringify(chunk));
+  }
+
   const all = drawn.join("\n");
   assert.ok(all.includes("picking up where I was"), "the step draws the prompt's own reply");
   assert.equal(proc.queue.lines.length, 0, "nothing is left for a turn nobody reads");
@@ -136,4 +143,5 @@ const done = (text: string) => ({
 }
 
 rmSync(stateDir, { recursive: true, force: true });
+
 console.log("prompt behind a running turn ok");

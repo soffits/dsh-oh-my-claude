@@ -7,26 +7,34 @@
 // then started again with `--resume`, keeps that share verbatim. Nothing here writes: these
 // functions read transcript text and answer the replacement row.
 import z from "@deepseek-ai/schemastery";
+import { isJsonValue, isRec } from "./decode.js";
 import type { CompactionService, JsonValue } from "./dsh.js";
 
 /** dsh's own default: the newest 16% of the window stays verbatim (`dsh-compaction-basic`). */
 export const DEFAULT_RETAIN_RATIO = 0.16;
+
 /** What one image or document block costs, roughly, since its base64 says nothing about tokens. */
 const ATTACHED_FILE_TOKENS = 1600;
+
 /** A `data` string longer than this is an attached file's base64, not text the model reads. */
 const INLINE_DATA_CHARS = 1000;
+
 /** Transcript bytes read per budgeted token: a row carries its ids, cwd, version and timestamps
  *  beside its content, and JSON escapes newlines and quotes, so a token's worth of text takes up
  *  far more than its four characters. */
 const BYTES_PER_TOKEN = 24;
+
 /** The most of a transcript one retention reads: an SSH read buffers at most 8 MB. */
 const READ_MAX = 6 * 1024 * 1024;
+
 /** The least it reads, enough for the compaction rows themselves (a summary runs to 20k chars). */
 const READ_MIN = 512 * 1024;
+
 /** How much of the transcript's end to read for a `budget`-token tail. Rows past it are not seen,
  *  which only keeps the tail shorter. */
 export const retentionSpan = (budget: number): number =>
   Math.min(Math.max(budget * BYTES_PER_TOKEN, READ_MIN), READ_MAX);
+
 /** How much of the first kept message the summary instructions quote to name the cut. */
 const EXCERPT_CHARS = 100;
 
@@ -37,10 +45,12 @@ const Block = z.object({
   text: z.string().default(""),
   name: z.string().default(""),
 });
+
 const Uuids = z.object({
   anchorUuid: z.string().default(""),
   uuids: z.array(z.string()).default([]),
 });
+
 const RowSchema = z.object({
   type: z.string().default(""),
   subtype: z.string().default(""),
@@ -61,6 +71,7 @@ const RowSchema = z.object({
     })
     .required(false),
 });
+
 type Row = ReturnType<typeof RowSchema>;
 
 /** One transcript row with where its line sits in the text it was read from. */
@@ -90,12 +101,21 @@ export function retainBudget(
   const policy = settings?.modelPolicies?.find(
     (p) => p.provider === route?.provider && p.model === route?.model,
   );
+
   const own = policy?.retainTokens ?? policy?.retainRatio;
   const tokens = own === undefined ? settings?.retainTokens : policy?.retainTokens;
-  if (tokens !== undefined) return Math.max(0, Math.floor(tokens));
+
+  if (tokens !== undefined) {
+    return Math.max(0, Math.floor(tokens));
+  }
+
   const ratio =
     (own === undefined ? settings?.retainRatio : policy?.retainRatio) ?? DEFAULT_RETAIN_RATIO;
-  if (window === undefined || !Number.isFinite(window) || window <= 0) return 0;
+
+  if (window === undefined || !Number.isFinite(window) || window <= 0) {
+    return 0;
+  }
+
   return Math.max(0, Math.floor(window * ratio));
 }
 
@@ -104,7 +124,13 @@ export function retainBudget(
  *  quarter of its real cost. */
 export function estimateTokens(text: string): number {
   let ascii = 0;
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) < 128) ascii++;
+
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) < 128) {
+      ascii++;
+    }
+  }
+
   return Math.ceil(ascii / 4 + (text.length - ascii));
 }
 
@@ -113,62 +139,99 @@ export function estimateTokens(text: string): number {
  *  fixed cost each instead of by their base64. */
 function rowTokens(line: string): number {
   let files = 0;
-  let content: JsonValue = "";
+  let parsed: unknown;
+
   try {
-    const parsed: { message?: { content?: JsonValue }; attachment?: JsonValue } = JSON.parse(line);
-    content = parsed.message?.content ?? parsed.attachment ?? "";
+    parsed = JSON.parse(line);
   } catch {
     return 0;
   }
+
+  if (!isRec(parsed)) {
+    return 0;
+  }
+
+  const content: unknown =
+    (isRec(parsed.message) ? parsed.message.content : undefined) ?? parsed.attachment ?? "";
+
+  if (!isJsonValue(content)) {
+    return 0;
+  }
+
   const text = JSON.stringify(content, (key: string, value: JsonValue) => {
-    if (key === "signature") return undefined;
+    if (key === "signature") {
+      return undefined;
+    }
+
     if (key === "data" && JSON.stringify(value).length > INLINE_DATA_CHARS) {
       files++;
+
       return "";
     }
+
     return value;
   });
+
   return estimateTokens(text) + files * ATTACHED_FILE_TOKENS;
 }
 
 /** Every row in `text` that parses, with its place. A first line cut by a read offset fails to
  *  parse and is skipped like any other non-row line. */
-function rowsOf(text: string): Line[] {
-  const out: Line[] = [];
+function rowsOf(text: string): Array<Line> {
+  const out: Array<Line> = [];
   let start = 0;
+
   while (start < text.length) {
     const nl = text.indexOf("\n", start);
     const end = nl < 0 ? text.length : nl;
     const line = text.slice(start, end);
+
     if (line.trim() !== "") {
       try {
-        const row = RowSchema(JSON.parse(line));
-        out.push({ row, start, end, tokens: rowTokens(line) });
+        const parsed: unknown = JSON.parse(line);
+
+        if (isRec(parsed)) {
+          out.push({ row: RowSchema(parsed), start, end, tokens: rowTokens(line) });
+        }
       } catch {
         // not a row
       }
     }
+
     start = end + 1;
   }
+
   return out;
 }
 
 /** The conversation ending at `leaf`, oldest first, walked back through `parentUuid` until a row
  *  with no parent or one outside the text that was read. A later copy of a row wins, as in the
  *  CLI's own loader. */
-function chainTo(lines: Line[], leaf: string): Line[] {
+function chainTo(lines: Array<Line>, leaf: string): Array<Line> {
   const byUuid = new Map<string, Line>();
-  for (const l of lines) if (l.row.uuid !== "") byUuid.set(l.row.uuid, l);
-  const chain: Line[] = [];
+
+  for (const l of lines) {
+    if (l.row.uuid !== "") {
+      byUuid.set(l.row.uuid, l);
+    }
+  }
+
+  const chain: Array<Line> = [];
   const seen = new Set<string>();
   let at: string | null = leaf;
+
   while (at !== null && !seen.has(at)) {
     seen.add(at);
     const l = byUuid.get(at);
-    if (!l) break;
+
+    if (!l) {
+      break;
+    }
+
     chain.push(l);
     at = l.row.parentUuid;
   }
+
   return chain.toReversed();
 }
 
@@ -183,61 +246,109 @@ const blocksOf = (row: Row) => (Array.isArray(row.message.content) ? row.message
  * least one assistant row stays before the cut for the summary to cover. Progress rows are left
  * out, as the CLI leaves them out of what it keeps. Empty when no such point fits.
  */
-function retainedTail(chain: Line[], budget: number): Line[] {
+function retainedTail(chain: Array<Line>, budget: number): Array<Line> {
   let floor = 0;
   chain.forEach((l, i) => {
-    if (l.row.isCompactSummary || l.row.subtype === "compact_boundary") floor = i + 1;
+    if (l.row.isCompactSummary || l.row.subtype === "compact_boundary") {
+      floor = i + 1;
+    }
   });
   const cuts = new Set<number>();
   const open = new Set<string>();
   let lastMessage = "";
   let replied = false;
+
   for (let i = floor; i < chain.length; i++) {
     const row = chain[i]?.row;
-    if (!row) continue;
+
+    if (!row) {
+      continue;
+    }
+
     const blocks = blocksOf(row);
+
     if (open.size === 0 && replied) {
       const prompt = row.type === "user" && !blocks.some((b) => b.type === "tool_result");
+
       const reply =
         row.type === "assistant" && row.message.id !== "" && row.message.id !== lastMessage;
-      if (prompt || reply) cuts.add(i);
+
+      if (prompt || reply) {
+        cuts.add(i);
+      }
     }
+
     if (row.type === "assistant") {
       replied = true;
       lastMessage = row.message.id;
-      for (const b of blocks) if (b.type === "tool_use" && b.id !== "") open.add(b.id);
+
+      for (const b of blocks) {
+        if (b.type === "tool_use" && b.id !== "") {
+          open.add(b.id);
+        }
+      }
     } else if (row.type === "user") {
-      for (const b of blocks) if (b.type === "tool_result") open.delete(b.tool_use_id);
+      for (const b of blocks) {
+        if (b.type === "tool_result") {
+          open.delete(b.tool_use_id);
+        }
+      }
     }
   }
+
   let total = 0;
   let cut = -1;
+
   for (let i = chain.length - 1; i >= floor; i--) {
     const l = chain[i];
-    if (l && l.row.type !== "progress") total += l.tokens;
-    if (total > budget) break;
-    if (cuts.has(i)) cut = i;
+
+    if (l && l.row.type !== "progress") {
+      total += l.tokens;
+    }
+
+    if (total > budget) {
+      break;
+    }
+
+    if (cuts.has(i)) {
+      cut = i;
+    }
   }
+
   return cut < 0 ? [] : chain.slice(cut).filter((l) => l.row.type !== "progress");
 }
 
 /** The first `EXCERPT_CHARS` of a row's text on one line, or "" for a row with none. */
 function excerptOf(row: Row): string {
   const content = row.message.content;
+
   const text = Array.isArray(content)
     ? (content.find((b) => b.type === "text" && b.text !== "")?.text ?? "")
     : content;
-  const flat = text.replace(/\s+/g, " ").trim();
+
+  const flat = text.replaceAll(/\s+/g, " ").trim();
+
   return flat.length > EXCERPT_CHARS ? `${flat.slice(0, EXCERPT_CHARS)}…` : flat;
 }
 
 /** How the summary instructions name the first kept row. */
 function describeCut(row: Row, kept: number): string {
   const excerpt = excerptOf(row);
-  if (row.type === "user" && excerpt !== "") return `the user message that begins "${excerpt}"`;
-  if (row.type === "assistant" && excerpt !== "") return `your reply that begins "${excerpt}"`;
+
+  if (row.type === "user" && excerpt !== "") {
+    return `the user message that begins "${excerpt}"`;
+  }
+
+  if (row.type === "assistant" && excerpt !== "") {
+    return `your reply that begins "${excerpt}"`;
+  }
+
   const tool = blocksOf(row).find((b) => b.type === "tool_use")?.name;
-  if (row.type === "assistant" && tool) return `your ${tool} call`;
+
+  if (row.type === "assistant" && tool) {
+    return `your ${tool} call`;
+  }
+
   return `the last ${kept} messages`;
 }
 
@@ -248,18 +359,30 @@ function describeCut(row: Row, kept: number): string {
  * same rows, so the two agree unless the transcript changed in between.
  */
 export function compactInstructions(text: string, budget: number): string | undefined {
-  if (budget <= 0) return undefined;
+  if (budget <= 0) {
+    return undefined;
+  }
+
   const lines = rowsOf(text);
+
   const leaf = lines.findLast(
     (l) =>
       l.row.uuid !== "" &&
       !l.row.isSidechain &&
       ["user", "assistant", "attachment", "system"].includes(l.row.type),
   );
-  if (!leaf) return undefined;
+
+  if (!leaf) {
+    return undefined;
+  }
+
   const tail = retainedTail(chainTo(lines, leaf.row.uuid), budget);
   const first = tail[0];
-  if (!first) return undefined;
+
+  if (!first) {
+    return undefined;
+  }
+
   return (
     `The newest part of this conversation, from ${describeCut(first.row, tail.length)} to the ` +
     "end, stays in the context word for word right after your summary. Summarize only what comes " +
@@ -282,13 +405,10 @@ export const PEOPLE_INSTRUCTIONS =
 
 /** The whole `/compact` argument: the people section, then each further note there is, in order
  *  (the verbatim-tail note, what the model asked to keep). */
-export const summaryInstructions = (...notes: (string | undefined)[]): string =>
+export const summaryInstructions = (...notes: Array<string | undefined>): string =>
   [PEOPLE_INSTRUCTIONS, ...notes].filter(Boolean).join(" ");
 
 /** The boundary row as the CLI wrote it; only the metadata is touched. */
-interface RawBoundary {
-  compactMetadata?: { preservedMessages?: JsonValue; preservedSegment?: JsonValue };
-}
 
 /** The replacement for the compaction's boundary row, or why there is none. `start` and `end`
  *  are the boundary line's character range in the text it was found in, newline excluded. */
@@ -305,33 +425,63 @@ export type BoundaryEdit =
  * there is no summary row to anchor to.
  */
 export function widenPreserved(text: string, budget: number): BoundaryEdit {
-  if (budget <= 0) return { kind: "skip", why: "no verbatim budget" };
+  if (budget <= 0) {
+    return { kind: "skip", why: "no verbatim budget" };
+  }
+
   const lines = rowsOf(text);
   const boundary = lines.findLast((l) => l.row.subtype === "compact_boundary");
-  if (!boundary) return { kind: "skip", why: "no compaction in the transcript's tail" };
+
+  if (!boundary) {
+    return { kind: "skip", why: "no compaction in the transcript's tail" };
+  }
+
   const meta = boundary.row.compactMetadata;
   const leaf = boundary.row.logicalParentUuid;
-  if (!meta || leaf === null) return { kind: "skip", why: "the boundary names no prior row" };
+
+  if (!meta || leaf === null) {
+    return { kind: "skip", why: "the boundary names no prior row" };
+  }
+
   const anchor =
     meta.preservedMessages?.anchorUuid ||
     lines.find((l) => l.row.isCompactSummary && l.row.parentUuid === boundary.row.uuid)?.row.uuid;
-  if (!anchor) return { kind: "skip", why: "no summary row to keep the rows after" };
+
+  if (!anchor) {
+    return { kind: "skip", why: "no summary row to keep the rows after" };
+  }
+
   const tail = retainedTail(chainTo(lines, leaf), budget);
   const uuids = tail.map((l) => l.row.uuid);
   const cliKept = meta.preservedMessages?.uuids ?? [];
-  if (uuids.length <= cliKept.length) return { kind: "skip", why: "Claude Code keeps as much" };
+
+  if (uuids.length <= cliKept.length) {
+    return { kind: "skip", why: "Claude Code keeps as much" };
+  }
+
   const wide = new Set(uuids);
-  if (!cliKept.every((u) => wide.has(u)))
+
+  if (!cliKept.every((u) => wide.has(u))) {
     return { kind: "skip", why: "Claude Code kept rows outside the newest stretch" };
+  }
+
   // The row is rewritten from its own text, so every field this module does not read stays as
   // the CLI wrote it.
-  const raw: RawBoundary = JSON.parse(text.slice(boundary.start, boundary.end));
+  const raw: unknown = JSON.parse(text.slice(boundary.start, boundary.end));
+
+  if (!isRec(raw)) {
+    return { kind: "skip", why: "the boundary row is not an object" };
+  }
+
+  const cliMetadata = isRec(raw.compactMetadata) ? raw.compactMetadata : undefined;
+
   const compactMetadata = {
-    ...raw.compactMetadata,
+    ...cliMetadata,
     // `allUuids` also lists rows the CLI held in memory but never wrote; these are all on disk.
     preservedMessages: { anchorUuid: anchor, uuids, allUuids: uuids },
     preservedSegment: { headUuid: uuids[0], anchorUuid: anchor, tailUuid: uuids.at(-1) },
   };
+
   return {
     kind: "edit",
     start: boundary.start,

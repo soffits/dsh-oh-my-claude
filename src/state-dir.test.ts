@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isRec, stringOf } from "./decode.js";
 
 if (process.argv[2] === "--child") {
   const { STATE_DIR, trace } = await import("./state.js");
@@ -12,17 +13,23 @@ if (process.argv[2] === "--child") {
   console.log(JSON.stringify({ dir: STATE_DIR, env: process.env.DSH_OMC_STATE_DIR }));
 } else {
   const home = mkdtempSync(join(tmpdir(), "omc-home-"));
+
   try {
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home };
     delete env.DSH_OMC_STATE_DIR;
     delete env.NODE_ENV;
     delete env.VITEST;
+
     const run = spawnSync(process.execPath, [import.meta.filename, "--child"], {
       env,
       encoding: "utf8",
     });
+
     assert.equal(run.status, 0, run.stderr);
-    const { dir, env: seen } = JSON.parse(run.stdout.trim().split("\n").pop() ?? "{}");
+    const reported: unknown = JSON.parse(run.stdout.trim().split("\n").pop() ?? "{}");
+    assert.ok(isRec(reported), "the child reports an object");
+    const dir = stringOf(reported.dir) ?? "";
+    const seen = reported.env;
     const live = join(home, ".local", "state", "dsh-oh-my-claude");
     assert.notEqual(dir, live, "a bare test run does not use the live state dir");
     assert.ok(dir.startsWith(tmpdir()), "it gets a temp dir");

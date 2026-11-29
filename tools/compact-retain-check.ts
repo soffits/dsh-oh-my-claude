@@ -10,15 +10,23 @@
 // after; `--keep` leaves them.
 //
 //   DSH_OMC_STATE_DIR=$(mktemp -d) bun tools/compact-retain-check.ts [model] [--keep]
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { ClaudeCodeAdapter, Config, registryKey } from "../src/adapter.js";
 import { projectDirName } from "../src/adapter/transcript-watch.js";
-import type { PluginContext } from "../src/dsh.js";
-import type { ClaudeEvent, ClaudeProcess } from "../src/process.js";
+import type { ClaudeEvent } from "../src/process.js";
+import { isClaudeEvent } from "../src/process.js";
+import {
+  fakeClaudeProcess,
+  fakePluginContext,
+  fakeSession,
+  fakeSubprocessHandle,
+  notFaked,
+} from "../src/test-context.js";
 
 const args = process.argv.slice(2);
 const keep = args.includes("--keep");
@@ -29,16 +37,23 @@ const transcript = join(homedir(), ".claude", "projects", projectDirName(cwd), `
 
 const FIRST = "Remember the codeword AMBER-FALCON. Reply with exactly: OK";
 const POEM = "Remember the codeword VIOLET-STONE. Write a three-line poem about river stones.";
+
 const TOOL =
   "Use the Bash tool once to run: echo kept-tool-output. Then reply with what it printed.";
+
 const CODEWORD = "Remember a second codeword, TEAL-RIVER. Reply with exactly: OK";
+
 const RECALL =
   "Without using any tools: quote the poem you wrote word for word, then list every codeword I gave you.";
 
 let failed = 0;
+
 /** Print one line and count it when the expectation does not hold. */
 const check = (label: string, ok: boolean, detail: string) => {
-  if (!ok) failed++;
+  if (!ok) {
+    failed++;
+  }
+
   console.log(`${ok ? "PASS" : "FAIL"}  ${label}  ${detail}`);
 };
 
@@ -62,36 +77,52 @@ function startClaude(resume: boolean) {
     ],
     { cwd, stdio: ["pipe", "pipe", "pipe"] },
   );
-  const events: ClaudeEvent[] = [];
+
+  const events: Array<ClaudeEvent> = [];
   let wake: (() => void) | undefined;
   const state = { ended: false };
   let buffered = "";
   child.stdout.on("data", (chunk: Buffer) => {
     buffered += chunk.toString();
+
     for (let at = buffered.indexOf("\n"); at >= 0; at = buffered.indexOf("\n")) {
       const line = buffered.slice(0, at);
       buffered = buffered.slice(at + 1);
+
       try {
-        // SAFETY: a line of the CLI's stream-json output; the adapter checks what it reads
-        events.push(JSON.parse(line) as ClaudeEvent);
+        const parsed: unknown = JSON.parse(line);
+
+        if (isClaudeEvent(parsed)) {
+          events.push(parsed);
+        }
       } catch {
         continue;
       }
+
       wake?.();
     }
   });
-  const done = new Promise<void>((resolve) =>
-    child.once("exit", () => {
+
+  const done = new Promise<{ exitCode: number | null; signal: string | null }>((resolve) => {
+    child.once("exit", (exitCode, signal) => {
       state.ended = true;
       wake?.();
-      resolve();
-    }),
-  );
+      resolve({ exitCode, signal });
+    });
+  });
+
   const nextEvent = async (): Promise<ClaudeEvent | null> => {
-    while (events.length === 0 && !state.ended) await new Promise<void>((r) => (wake = r));
+    while (events.length === 0 && !state.ended) {
+      await new Promise<void>((r) => {
+        wake = r;
+      });
+    }
+
     return events.shift() ?? null;
   };
+
   const write = (line: string) => child.stdin.write(line);
+
   return { child, done, nextEvent, write, ended: () => state.ended };
 }
 
@@ -101,12 +132,25 @@ async function turn(cli: ReturnType<typeof startClaude>, text: string): Promise<
     `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }] } })}\n`,
   );
   let reply = "";
+
   for (;;) {
     const event = await cli.nextEvent();
-    if (event === null) throw new Error(`claude ended during: ${text}`);
-    if (event.type === "assistant")
-      for (const b of event.message?.content ?? []) if (b.type === "text") reply += b.text ?? "";
-    if (event.type === "result") return reply;
+
+    if (event === null) {
+      throw new Error(`claude ended during: ${text}`);
+    }
+
+    if (event.type === "assistant") {
+      for (const b of event.message?.content ?? []) {
+        if (b.type === "text") {
+          reply += b.text ?? "";
+        }
+      }
+    }
+
+    if (event.type === "result") {
+      return reply;
+    }
   }
 }
 
@@ -116,81 +160,96 @@ type Row = {
   type?: string;
   subtype?: string;
   hash?: string;
-  tail?: string[];
-  compactMetadata?: { preservedMessages?: { uuids?: string[] } };
+  tail?: Array<string>;
+  compactMetadata?: { preservedMessages?: { uuids?: Array<string> } };
   message?: { content?: string | Array<{ type?: string; text?: string }> };
 };
+
 /** The session's transcript, as rows. */
-const rows = (): Row[] =>
+const rows = (): Array<Row> =>
   existsSync(transcript)
     ? readFileSync(transcript, "utf8")
         .split("\n")
         .flatMap((l) => {
           try {
             // SAFETY: one transcript row; every field Row names is optional
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a row the CLI wrote, read only to report this live check; a row of another shape fails the check it feeds
             return [JSON.parse(l) as Row];
           } catch {
             return [];
           }
         })
     : [];
+
 /** The text blocks of a row's message, each whole. */
-function texts(row: Row | undefined): string[] {
+function texts(row: Row | undefined): Array<string> {
   const content = row?.message?.content;
-  if (Array.isArray(content))
+
+  if (Array.isArray(content)) {
     return content.flatMap((b) => (b.type === "text" && b.text !== undefined ? [b.text] : []));
+  }
+
   return content === undefined ? [] : [content];
 }
 
 const first = startClaude(false);
+
 try {
   for (const text of [FIRST, POEM, TOOL, CODEWORD]) {
     const reply = await turn(first, text);
-    console.log(`   turn: ${text.slice(0, 50)} -> ${reply.replace(/\s+/g, " ").slice(0, 60)}`);
+    console.log(`   turn: ${text.slice(0, 50)} -> ${reply.replaceAll(/\s+/g, " ").slice(0, 60)}`);
   }
-  const written: string[] = [];
-  const bridge = {
-    alive: true,
+
+  const written: Array<string> = [];
+
+  // The parts of a ClaudeProcess compactOnCli, retainTail and endIdleProcess read, over the real CLI.
+  const bridge = fakeClaudeProcess({
+    get alive() {
+      return !first.ended();
+    },
     busy: false,
     compacting: false,
     resuming: false,
-    relays: new Map(),
     parked: undefined,
-    steers: new Map(),
     lastUsed: Date.now(),
     spec: { cwd, sessionId: claudeId, model },
     hasTurnOutput: () => false,
     write: (line: string) => {
       written.push(line);
+
       return first.write(line);
     },
     nextEvent: first.nextEvent,
     kill() {
       first.child.kill("SIGTERM");
     },
-    child: { done: first.done },
-  };
-  Object.defineProperty(bridge, "alive", { get: () => !first.ended() });
-  const ctx = {
+    child: {
+      ...fakeSubprocessHandle(),
+      done: first.done,
+    },
+  });
+
+  // The parts of dsh's context compactOnCli and retainTail read.
+  const ctx = fakePluginContext({
     on() {},
     logger: { info() {}, warn: (m: string) => console.log(`   warn: ${m}`) },
+    agents: { get: () => undefined },
     sessions: {
-      get: () => ({
-        header: {},
-        snapshotEvents: () => [],
-        requestHeader: () => ({ version: 1, config: { provider: "claude-code", model } }),
-      }),
+      get: () =>
+        fakeSession({
+          snapshotEvents: () => [],
+          requestHeader: () => ({ version: 1, config: { provider: "claude-code", model } }),
+        }),
     },
-    get: (name: string) => (name === "compaction" ? { config: { retainTokens: 8000 } } : undefined),
-  };
-  // SAFETY: the parts of dsh's context compactOnCli and retainTail read
-  // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- a stand-in for dsh's context, which no script outside dsh can build
-  const a = new ClaudeCodeAdapter(ctx as unknown as PluginContext, Config({}));
-  // SAFETY: the parts of a ClaudeProcess compactOnCli, retainTail and endIdleProcess read
-  // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- the real class spawns its own child; this hands the adapter one the script owns
-  a.processes.set(registryKey(a.providerId, "s1"), bridge as unknown as ClaudeProcess);
+    services: {
+      compaction: { config: { retainTokens: 8000 }, compactNow: notFaked("compaction.compactNow") },
+    },
+  });
+
+  const a = new ClaudeCodeAdapter(ctx, Config({}));
+  a.processes.set(registryKey(a.providerId, "s1"), bridge);
   const summary = await a.compactOnCli("s1");
-  console.log(`   summary: ${(summary ?? "").replace(/\s+/g, " ").slice(0, 120)}…`);
+  console.log(`   summary: ${(summary ?? "").replaceAll(/\s+/g, " ").slice(0, 120)}…`);
   check(
     "/compact told what to leave out",
     written.some((l) => l.includes("/compact The newest part of this conversation")),
@@ -214,7 +273,7 @@ try {
 
   const second = startClaude(true);
   const reply = await turn(second, RECALL);
-  console.log(`   recall: ${reply.replace(/\s+/g, " ").slice(0, 300)}`);
+  console.log(`   recall: ${reply.replaceAll(/\s+/g, " ").slice(0, 300)}`);
   second.child.stdin.end();
   await second.done;
   const resumed = rows();
@@ -228,14 +287,21 @@ try {
     `${sent.length} text blocks; first exchange left to the summary: ${!sent.includes(FIRST)}`,
   );
 } finally {
-  if (!first.ended()) first.child.kill("SIGTERM");
+  if (!first.ended()) {
+    first.child.kill("SIGTERM");
+  }
+
   if (!keep) {
     rmSync(cwd, { recursive: true, force: true });
     rmSync(join(homedir(), ".claude", "projects", projectDirName(cwd)), {
       recursive: true,
       force: true,
     });
-  } else console.log(`kept ${cwd} and ${transcript}`);
+  } else {
+    console.log(`kept ${cwd} and ${transcript}`);
+  }
 }
+
 console.log(`\n${failed} failed`);
+
 process.exit(failed > 0 ? 1 : 0);

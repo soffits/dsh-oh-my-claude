@@ -13,12 +13,19 @@ import {
 
 // retainBudget: dsh's own resolution, of the whole window.
 const opus = { provider: "claude-code", model: "claude-opus-5" };
+
 assert.equal(DEFAULT_RETAIN_RATIO, 0.16);
+
 assert.equal(retainBudget(undefined, opus, 1_000_000), 160_000, "dsh's default 16%");
+
 assert.equal(retainBudget({ retainRatio: 0.1 }, opus, 200_000), 20_000);
+
 assert.equal(retainBudget({ retainTokens: 5000 }, opus, undefined), 5000, "tokens need no window");
+
 assert.equal(retainBudget({ retainRatio: 0.1 }, opus, undefined), 0, "a ratio of no window");
+
 assert.equal(retainBudget({}, undefined, 0), 0);
+
 const policies = {
   retainTokens: 9000,
   modelPolicies: [
@@ -26,33 +33,45 @@ const policies = {
     { provider: "claude-code", model: "claude-sonnet-5", retainTokens: 1234 },
   ],
 };
+
 assert.equal(
   retainBudget(policies, opus, 1_000_000),
   50_000,
   "a model's ratio beats global tokens",
 );
+
 assert.equal(retainBudget(policies, { ...opus, model: "claude-sonnet-5" }, 1_000_000), 1234);
+
 assert.equal(retainBudget(policies, { ...opus, model: "claude-haiku-4-5" }, 200_000), 9000);
+
 assert.equal(retainBudget({ retainTokens: 0 }, opus, 1_000_000), 0, "zero switches it off");
 
 // estimateTokens: CJK costs about a token a character, ASCII about a quarter.
 assert.equal(estimateTokens("abcdefgh"), 2);
+
 assert.equal(estimateTokens("你好世界"), 4);
+
 assert.equal(estimateTokens(""), 0);
+
 assert.ok(retentionSpan(160_000) > 160_000 * 4, "reads well past the tail's text");
+
 assert.ok(retentionSpan(10_000_000) <= 6 * 1024 * 1024, "within one SSH read");
 
 /** A transcript written the way Claude Code writes one: a parent chain of rows. */
 function transcript() {
   const rows: Array<Record<string, unknown>> = [];
   let parent: string | null = null;
+
   const add = (row: Record<string, unknown>) => {
     const uuid = `r${rows.length + 1}`;
     rows.push({ parentUuid: parent, isSidechain: false, cwd: "/w", sessionId: "c1", ...row, uuid });
     parent = uuid;
+
     return uuid;
   };
+
   const words = (label: string) => `${label} ${"lorem ipsum dolor ".repeat(20)}`;
+
   return {
     rows,
     leaf: () => parent,
@@ -61,7 +80,7 @@ function transcript() {
         type: "user",
         message: { role: "user", content: [{ type: "text", text: words(label) }] },
       }),
-    reply: (id: string, blocks: object[]) =>
+    reply: (id: string, blocks: Array<object>) =>
       blocks.map((b) =>
         add({ type: "assistant", message: { id, role: "assistant", content: [b] } }),
       ),
@@ -78,7 +97,7 @@ function transcript() {
     attach: () => add({ type: "attachment", attachment: { type: "date", text: "today" } }),
     progress: () => add({ type: "progress", data: { tick: 1 } }),
     noise: () => rows.push({ type: "last-prompt", lastPrompt: "x" }),
-    compact: (kept: string[], anchor: string) => {
+    compact: (kept: Array<string>, anchor: string) => {
       const boundary = add({
         type: "system",
         subtype: "compact_boundary",
@@ -91,6 +110,7 @@ function transcript() {
         },
         level: "info",
       });
+
       rows.at(-1)!.parentUuid = null;
       parent = boundary;
       rows.push({
@@ -101,6 +121,7 @@ function transcript() {
         message: { role: "user", content: "the summary" },
       });
       parent = anchor;
+
       return boundary;
     },
     jsonl: () => `${rows.map((r) => JSON.stringify(r)).join("\n")}\n`,
@@ -108,8 +129,11 @@ function transcript() {
 }
 
 const t = transcript();
+
 t.prompt("p1");
+
 t.reply("m1", [t.text("a1")]);
+
 const p2 = t.prompt("p2");
 const [m2a, m2b] = t.reply("m2", [t.text("a2"), t.call("t1")]);
 const r1 = t.result("t1");
@@ -119,11 +143,16 @@ const [m4] = t.reply("m4", [t.text("a4")]);
 const p3 = t.prompt("p3");
 const at3 = t.attach();
 const pr = t.progress();
+
 t.noise();
+
 const [m5] = t.reply("m5", [t.text("a5")]);
 const before = t.jsonl();
+
 t.compact([m5!], "sum1");
+
 t.noise();
+
 const after = t.jsonl();
 
 // Everything since the first exchange fits: kept from the second prompt on, progress left out,
@@ -131,11 +160,15 @@ const after = t.jsonl();
 {
   const edit = widenPreserved(after, 1_000_000);
   assert.equal(edit.kind, "edit");
-  if (edit.kind !== "edit") throw new Error("unreachable");
+
+  if (edit.kind !== "edit") {
+    throw new Error("unreachable");
+  }
+
   const row = JSON.parse(edit.line);
-  const kept: string[] = row.compactMetadata.preservedMessages.uuids;
+  const kept: Array<string> = row.compactMetadata.preservedMessages.uuids;
   assert.equal(kept[0], p2, "the first exchange stays for the summary");
-  assert.ok(kept.includes(at3!) && !kept.includes(pr!), "attachments kept, progress left out");
+  assert.ok(kept.includes(at3) && !kept.includes(pr), "attachments kept, progress left out");
   assert.equal(kept.at(-1), m5);
   assert.equal(row.compactMetadata.preservedMessages.anchorUuid, "sum1");
   assert.deepEqual(row.compactMetadata.preservedMessages.allUuids, kept);
@@ -161,9 +194,14 @@ const after = t.jsonl();
   const full = widenPreserved(after, 1_000_000);
   assert.equal(full.kind, "edit");
   let last = Infinity;
+
   for (let budget = 0; budget <= (full.kind === "edit" ? full.tokens : 0) + 10; budget += 5) {
     const edit = widenPreserved(after, budget);
-    if (edit.kind === "skip") continue;
+
+    if (edit.kind === "skip") {
+      continue;
+    }
+
     const first: string = JSON.parse(edit.line).compactMetadata.preservedMessages.uuids[0];
     assert.ok(allowed.has(first) && !refused.has(first), `budget ${budget} cut at ${first}`);
     assert.ok(edit.tokens <= budget, "the kept rows fit the budget");
@@ -174,7 +212,9 @@ const after = t.jsonl();
 
 // Too small for anything past the CLI's own last round: left as the CLI wrote it.
 assert.deepEqual(widenPreserved(after, 10), { kind: "skip", why: "Claude Code keeps as much" });
+
 assert.equal(widenPreserved(after, 0).kind, "skip");
+
 assert.deepEqual(widenPreserved(before, 1_000_000), {
   kind: "skip",
   why: "no compaction in the transcript's tail",
@@ -224,8 +264,10 @@ assert.deepEqual(widenPreserved(before, 1_000_000), {
   twice.compact([n2!], "sum2");
   const edit = widenPreserved(twice.jsonl(), 1_000_000);
   assert.equal(edit.kind, "edit");
-  const kept: string[] =
+
+  const kept: Array<string> =
     edit.kind === "edit" ? JSON.parse(edit.line).compactMetadata.preservedMessages.uuids : [];
+
   assert.equal(kept[0], q2, "q1 is the first exchange after the summary, left for the new one");
   assert.ok(!kept.includes(q1) && !kept.includes("sum1"));
 }
