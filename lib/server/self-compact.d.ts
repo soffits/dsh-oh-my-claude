@@ -8,9 +8,17 @@ export type ContextFill = {
 };
 /** The tool's name as dsh registers it; Claude Code sees it as `mcp__dsh__compact`. */
 export declare const COMPACT_TOOL = "compact";
-/** The `compact` tool as dsh's tool registry takes it. `run` gets the calling agent and the text
- *  to keep, trimmed, and answers what the model reads back. */
-export declare function compactTool<A>(run: (agent: A, keep: string) => Promise<string>): {
+/** How much of the newest conversation a compaction the model asks for keeps word for word. */
+export declare const TAIL_LEVELS: readonly ["short", "normal", "full"];
+export type TailLevel = (typeof TAIL_LEVELS)[number];
+/** What the model asked for: the text to put back after the summary, and how much to keep. */
+export type CompactRequest = {
+    keep: string;
+    tail: TailLevel;
+};
+/** The `compact` tool as dsh's tool registry takes it. `run` gets the calling agent and the
+ *  request, its text trimmed, and answers what the model reads back. */
+export declare function compactTool<A>(run: (agent: A, request: CompactRequest) => Promise<string>): {
     name: string;
     description: string;
     parameters: {
@@ -18,6 +26,11 @@ export declare function compactTool<A>(run: (agent: A, keep: string) => Promise<
         properties: {
             keep: {
                 type: string;
+                description: string;
+            };
+            tail: {
+                type: string;
+                enum: ("full" | "normal" | "short")[];
                 description: string;
             };
         };
@@ -38,19 +51,46 @@ export declare function compactTool<A>(run: (agent: A, keep: string) => Promise<
 };
 /** A token count as people read it: 412k, 1M, 1.05M. */
 export declare function tokensText(n: number): string;
-/** One line on how full the context is and where automatic compaction fires. */
+/** One line on how full the context is, where automatic compaction fires and how far off it is.
+ *  The distance is in tokens: a share of the window says little about how much work still fits. */
 export declare function fillText(fill: ContextFill): string;
-/** What the tool answers once the compaction is set to run. */
-export declare const scheduledText: (fill: ContextFill | undefined) => string;
-/** Whether a session is close enough to its automatic compaction to be told: past `share` of the
- *  way there. Never with no automatic compaction, or with `share` off (0). */
-export declare const fillDue: (fill: ContextFill, share: number) => boolean;
-/** The line a session gets, once, when its context crosses the notice level. */
-export declare const fillNotice: (fill: ContextFill) => string;
+/** What the tool answers once the compaction is set to run: the fill, and, when the newest `tail`
+ *  tokens will stay word for word, the most it can free, so a compaction that would free little
+ *  shows it. */
+export declare const scheduledText: (fill: ContextFill | undefined, tail?: number) => string;
+/** What a subagent's call answers: it cannot pick the moment, so its text waits for the automatic
+ *  compaction. */
+export declare const storedText: (fill: ContextFill | undefined, keep: string) => string;
+/** The notice level a session has just reached, by rank from the lowest (0): the highest of
+ *  `levels` (shares of the way to automatic compaction) that the fill is at or past now and was
+ *  below at the last measure. Undefined when none was crossed, the session has no automatic
+ *  compaction, or no level is on. A last measure that is not known (the first one, or one lost to
+ *  a restart) counts as below every level, so a session past a level hears it once more rather
+ *  than not at all. */
+export declare function noticeLevel(levels: ReadonlyArray<number>, fill: ContextFill, before: number | undefined): number | undefined;
+/**
+ * The line a top-level session gets at the end of a turn that crossed a notice level. The first
+ * level asks for nothing new in the work, only for a compaction at the next closed point: a model
+ * told it is short of room tends to wrap up early, which costs more than the compaction saves.
+ * Any later level says the automatic one is close and asks for the compaction within the turn.
+ */
+export declare function fillNotice(fill: ContextFill, level: number, before?: number): string;
+/** The line a subagent gets in the middle of its task when it crosses the first notice level. */
+export declare const workerNotice: (fill: ContextFill) => string;
+/** What replaces a transcript's `.jsonl` in the name of its keep file. */
+export declare const KEEP_FILE_SUFFIX = ".compact-keep";
+/** The file beside a session's transcript that holds its stored `keep` for Claude Code's hooks. */
+export declare const keepFileOf: (transcript: string) => string;
+/** The note put back after the summary opens with this, then the model's own text unchanged. */
+export declare const KEEP_NOTE_HEAD = "[Oh My Claude] Before this compaction you wrote what had to survive it. Here it is, word for word:\n\n";
+/** And closes with this: the summary is not all there is. */
+export declare const KEEP_NOTE_TAIL: string;
 /** The note put back after the summary, carrying the model's own text unchanged. */
 export declare const keepNote: (keep: string) => string;
 /** The note a session gets when the compaction it asked for did not run. */
 export declare const notRunNote: (why: string) => string;
+/** What the summary is told before the text the model wants kept. */
+export declare const KEEP_INSTRUCTIONS_HEAD: string;
 /** What Claude Code's `/compact` is told about the text the model wants kept. On one line, since
  *  it rides in the command's argument; the note after the summary keeps its own layout. */
 export declare const keepInstructions: (keep: string) => string | undefined;

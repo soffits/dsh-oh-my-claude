@@ -30,20 +30,24 @@ import { firstPartyKnown, firstPartyMode, wantsFirstParty } from "../first-party
 import { readCompactSummary } from "../compact-summary.js";
 import {
   compactInstructions,
+  estimateTokens,
   summaryInstructions,
   retainBudget,
   retentionSpan,
   widenPreserved,
 } from "../compact-retain.js";
 import {
-  fillDue,
   fillNotice,
+  keepFileOf,
   keepInstructions,
   keepNote,
+  noticeLevel,
   notRunNote,
   scheduledText,
+  storedText,
+  workerNotice,
 } from "../self-compact.js";
-import type { ContextFill } from "../self-compact.js";
+import type { CompactRequest, ContextFill, TailLevel } from "../self-compact.js";
 import { CONTEXT_SIZE_KEYS, contextDrops } from "../context-sources.js";
 import type { ContextSizes, ContextSource } from "../context-sources.js";
 import {
@@ -197,7 +201,16 @@ import {
   mirrorReplyBlocks,
   alreadyShown,
 } from "../transcript.js";
-import { copyToAt, homeAt, readFromAt, readTextAt, sizeAt, spliceAt } from "../remote-fs.js";
+import {
+  copyToAt,
+  homeAt,
+  readFromAt,
+  readTextAt,
+  removeAt,
+  sizeAt,
+  spliceAt,
+  writeAt,
+} from "../remote-fs.js";
 import type { FsBox } from "../remote-fs.js";
 import { checkoutRoot } from "../repo.js";
 import { NEW_FILE_MAX_BYTES, opinions, requestText } from "./second-opinion.js";
@@ -482,6 +495,41 @@ const restoreQuietly = (work: () => Promise<void>): void => {
  *  CLI then names itself. */
 const steerUuidFor = (m: LooseMessage): string | undefined =>
   m.source?.kind === "user" ? typedSteerUuid() : undefined;
+
+/** Where a compaction's verbatim tail is kept and how many tokens of it: dsh's own retention for
+ *  the session's route when no budget is given. */
+type Retention = { cwd: string; claudeId: string; budget?: number };
+
+/** A `compact` call waiting for its compaction (`requestedCompactions`): what was asked, the fill
+ *  when it was asked, whether its text reached the file the hooks read, and whether they already
+ *  put it back. */
+type CompactAsk = CompactRequest & { asked?: number; filed?: boolean; putBack?: boolean };
+
+/** The fields of a `compact_boundary` frame's metadata the plugin reads, off the wire. */
+type BoundaryMeta = { trigger?: unknown; pre_tokens?: unknown; duration_ms?: unknown };
+
+/** What set a compaction off: the model's own call, dsh's or the CLI's threshold in a top-level
+ *  session, the CLI's threshold in a subagent, or a person's typed `/compact`. */
+type CompactTrigger = "model" | "backstop" | "worker-auto" | "typed";
+
+/** One compaction as resume.log records it, once the first model call after it has reported the
+ *  context it left (`after`). Tokens throughout; `keep` and `summary` are estimated from text. */
+interface CompactRecord {
+  trigger: CompactTrigger;
+  /** The context when the model called `compact`, for a compaction it asked for. */
+  asked?: number;
+  /** The context the CLI compacted, as its boundary reported it. */
+  pre?: number;
+  /** The last notice level heard before it (0 for none) and the turns ended since. */
+  notice: number;
+  turns?: number;
+  keep: number;
+  summary: number;
+  /** The newest stretch kept word for word, once it is in place. */
+  tail?: number;
+  ms?: number;
+  tailLevel?: TailLevel;
+}
 
 /** The LlmAdapter that drives the logged-in Claude Code CLI: it owns the live `claude` processes, bridges dsh's commands and routes into them, and mirrors their transcript back into dsh. */
 export class ClaudeCodeAdapter extends LlmAdapter {
@@ -2620,20 +2668,34 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   readonly compactedSinceRequest = new Set<string>();
   /** Sessions whose CLI compacted inside a turn, with where their transcript is: the newest rows
    *  are kept verbatim at the next turn's start (`settleRetention`). */
-  readonly owedRetention = new Map<string, { cwd: string; claudeId: string }>();
+  readonly owedRetention = new Map<string, Retention>();
   /** Sessions with a `syncCompaction` waiting or running, so one compaction syncs once. */
   readonly syncingCompactions = new Set<string>();
   /** Sessions where a typed `/compact` is on its way to the CLI as the next turn. dsh's check before
    *  that turn's step is refused, or the CLI would compact twice, the second time a summary of its
    *  own summary; the turn's `compact_boundary` feeds `syncCompaction` instead. Cleared at turn start. */
   readonly compactQueued = new Set<string>();
-  /** Compactions the model asked for with the `compact` tool, by dsh session id, with the text it
-   *  wants kept. Unlike an owed compaction they outlive a new turn: they run at the first idle
-   *  moment (`syncCompaction`) and are dropped only once they ran or failed. */
-  readonly requestedCompactions = new Map<string, { keep: string }>();
-  /** Sessions already told their context is near automatic compaction (`noticeFill`); told again
-   *  once a compaction has brought them back under the notice level. */
-  readonly fillNoticed = new Set<string>();
+  /** What the model asked for with the `compact` tool, by dsh session id. In a top-level session it
+   *  is a compaction to run: unlike an owed one it outlives a new turn, runs at the first idle
+   *  moment (`syncCompaction`) and is dropped only once it ran or failed. In a subagent, which
+   *  cannot pick the moment, it is only the text to carry through the next automatic compaction,
+   *  dropped when that ran or the turn ended. Either way a `keep` sits in a file beside the
+   *  transcript (`storeKeep`) for Claude Code's compaction hooks, and `putBack` says those hooks
+   *  already put it back after a compaction the CLI made on its own. */
+  readonly requestedCompactions = new Map<string, CompactAsk>();
+  /** Each session's context at the end of its last turn, for the notice levels it crossed since
+   *  (`onAgentIdle`). In memory: after a restart the first turn end counts as a first measure. */
+  readonly idleFill = new Map<string, number>();
+  /** Each subagent's context at its last model call, for the notice it gets mid-task. */
+  readonly callFill = new Map<string, number>();
+  /** The last notice level each session heard (1 for the first) and the turns it ended since,
+   *  until a compaction, for the compaction's record. */
+  readonly noticed = new Map<string, { level: number; turns: number }>();
+  /** When each session's running CLI compaction started, from its `compacting` frame. */
+  readonly compactingSince = new Map<string, number>();
+  /** Each session's last compaction, waiting for the first model call after it to report what the
+   *  context came down to (`noteContext`), then written to resume.log as one line. */
+  readonly compactRecords = new Map<string, CompactRecord>();
 
   /**
    * Shadow dsh's `/compact` for one Claude session with Claude Code's. dsh's global `/compact`
@@ -8125,6 +8187,16 @@ export class ClaudeCodeAdapter extends LlmAdapter {
           cur.compactingAt = p.compacting ? Date.now() : undefined;
         }
 
+        // Kept apart from the live line, which the boundary's own frame clears before the
+        // compaction is recorded.
+        if (p.compacting === true) {
+          this.compactingSince.set(options.sessionId, Date.now());
+        }
+
+        if (p.context !== undefined) {
+          this.noteContext(options.sessionId, p.context);
+        }
+
         if (p.thinking !== undefined) {
           cur.thinking = p.thinking;
         }
@@ -8450,12 +8522,16 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     const publishAsidesFor = () => this.publishAsides(options.sessionId);
 
     // Bound here: `dispatch` is a plain generator function, so `this` is not the adapter inside it.
-    const compactSummary = async (preTokens: number | undefined) => {
+    const compactSummary = async (meta: BoundaryMeta | undefined) => {
+      const pre = Number(meta?.pre_tokens);
+      const preTokens = Number.isFinite(pre) ? pre : undefined;
+
       if (prep.session?.id) {
         this.owedRetention.set(options.sessionId, { cwd: prep.cwd, claudeId: prep.session.id });
       }
 
       const summary = await this.compactSummary(prep.cwd, prep.session?.id, preTokens);
+      this.compactedInTurn(options.sessionId, meta, summary);
 
       if (summary !== undefined && this.config.cliCompaction) {
         this.pendingCompactions.set(options.sessionId, summary);
@@ -8528,8 +8604,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       // the boundary frame lands, or a moment after. Folded under the ✓ line the way dsh's own
       // compaction row expands to its summary.
       if (event.type === "system" && event.subtype === "compact_boundary") {
-        const pre = event.compact_metadata?.pre_tokens;
-        const summary = await compactSummary(Number.isFinite(pre) ? Number(pre) : undefined);
+        const summary = await compactSummary(event.compact_metadata);
 
         if (summary !== undefined) {
           yield* tr.wholeBlock("reasoning", `${serverText("compactSummaryHead")}\n\n${summary}`);
@@ -9347,31 +9422,44 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   }
 
   /**
-   * The `compact` tool: compact this session once its turn ends, putting `keep` back word for word
-   * after the summary. Answers the model with how full its context is now. A child agent's turn
-   * ending is its final answer, so there is no later moment to compact at there.
+   * The `compact` tool. In a top-level session: compact once its turn ends, keeping the newest
+   * `tail` of the conversation word for word and putting `keep` back after the summary; answers
+   * how full the context is and about how much the compaction frees. A subagent's turn ending is
+   * its final answer, so there is no later moment to compact at there: its text is stored for the
+   * automatic compaction that may come during the task. Either way the text also goes to the file
+   * Claude Code's compaction hooks read, so an automatic compaction before the requested one
+   * carries it too.
    */
-  async requestCompaction(agent: Agent, keep: string): Promise<string> {
+  async requestCompaction(agent: Agent, request: CompactRequest): Promise<string> {
     const sessionId = String(agent.id);
+    const subagent = this.isSubagentSession(sessionId);
+    const fill = await this.contextFill(sessionId);
+    const filed = await this.storeKeep(sessionId, request.keep);
 
-    if (this.isSubagentSession(sessionId)) {
-      return "compact runs only in a top-level session; a subagent's turn ending is its final answer, so there is no later moment to compact at.";
+    if (subagent && request.keep === "") {
+      this.requestedCompactions.delete(sessionId);
+    } else {
+      this.requestedCompactions.set(sessionId, { ...request, asked: fill?.used, filed });
     }
 
-    const fill = await this.contextFill(sessionId);
-    this.requestedCompactions.set(sessionId, { keep });
     await trace(
       join(this.stateDir, "resume.log"),
-      `compaction ${sessionId}: requested by the model${keep ? `, ${keep.length} chars to keep` : ""}`,
+      `compaction ${sessionId}: ${subagent ? "keep stored by a subagent" : `requested by the model, tail ${request.tail}`}${request.keep ? `, ${request.keep.length} chars to keep` : ""}`,
     );
+
+    if (subagent) {
+      return storedText(fill, request.keep);
+    }
+
     void this.syncCompaction(sessionId);
 
-    return scheduledText(fill);
+    return scheduledText(fill, await this.tailBudget(sessionId, request.tail));
   }
 
   /** Close a compaction the model asked for, once dsh's compaction ran for the session: the kept
-   *  text goes in right after the summary, or a line says why nothing changed. Injected, not sent:
-   *  it waits for the session's next turn instead of opening one. */
+   *  text goes in right after the summary, unless Claude Code's hooks already put it back, or a
+   *  line says why nothing changed. Injected, not sent: it waits for the session's next turn
+   *  instead of opening one. */
   settleRequested(
     agent: Agent,
     outcome: { kind: "compacted" } | { kind: "unchanged" } | { kind: "failed"; why: string },
@@ -9385,20 +9473,27 @@ export class ClaudeCodeAdapter extends LlmAdapter {
 
     this.requestedCompactions.delete(sessionId);
 
+    if (request.filed) {
+      void this.storeKeep(sessionId, "");
+    }
+
     // Nothing to condense: the conversation, and the tool call that holds the text, are unchanged.
     if (outcome.kind === "unchanged") {
       return;
     }
 
     const text =
-      outcome.kind === "failed" ? notRunNote(outcome.why) : request.keep && keepNote(request.keep);
+      outcome.kind === "failed"
+        ? notRunNote(outcome.why)
+        : !request.putBack && request.keep && keepNote(request.keep);
 
     if (text) {
       this.injectNotice(agent, text);
     }
   }
 
-  /** Queue one of this plugin's notices as context for the session's next request. */
+  /** Queue one of this plugin's notices as context for the session's next request: a running
+   *  turn takes it at its next step, which on a Claude route goes to the CLI's stdin at once. */
   injectNotice(agent: Agent, text: string): void {
     try {
       agent.inject?.(
@@ -9412,20 +9507,12 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     }
   }
 
-  /** How full a session's context is, by dsh's own measure of its next request, and where its
-   *  automatic compaction fires. Undefined before its first request or without a token meter. */
-  async contextFill(sessionId: string): Promise<ContextFill | undefined> {
-    const session = this.ctx?.sessions?.get?.(asSessionId(sessionId));
-    const route = session?.requestHeader()?.config;
-    const meter = this.ctx?.get?.("tokenMeter");
+  /** A session's window and where its automatic compaction fires, for the route its next request
+   *  takes. Undefined before its first request or when the window is not known. */
+  async compactLimits(sessionId: string): Promise<Omit<ContextFill, "used"> | undefined> {
+    const route = this.ctx?.sessions?.get?.(asSessionId(sessionId))?.requestHeader()?.config;
 
-    if (
-      !session ||
-      !route?.provider ||
-      !route.model ||
-      !meter ||
-      !this.ctx?.llm?.resolveModelInfo
-    ) {
+    if (!route?.provider || !route.model || !this.ctx?.llm?.resolveModelInfo) {
       return undefined;
     }
 
@@ -9438,11 +9525,30 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         return undefined;
       }
 
-      const used = meter.measure(session).totalTokens;
       const settings = this.compactionService(sessionId)?.config;
       const at = cliCompactPct(settings, { provider, model }, window, info.defaultMaxTokens);
 
-      return { used, window, auto: at === undefined ? undefined : Math.floor((window * at) / 100) };
+      return { window, auto: at === undefined ? undefined : Math.floor((window * at) / 100) };
+    } catch (error) {
+      this.log("warn", `context limits for ${sessionId}: ${errorText(error)}`);
+
+      return undefined;
+    }
+  }
+
+  /** How full a session's context is, by dsh's own measure of its next request, and where its
+   *  automatic compaction fires. Undefined before its first request or without a token meter. */
+  async contextFill(sessionId: string): Promise<ContextFill | undefined> {
+    const session = this.ctx?.sessions?.get?.(asSessionId(sessionId));
+    const meter = this.ctx?.get?.("tokenMeter");
+    const limits = session && meter ? await this.compactLimits(sessionId) : undefined;
+
+    if (!session || !meter || !limits) {
+      return undefined;
+    }
+
+    try {
+      return { ...limits, used: meter.measure(session).totalTokens };
     } catch (error) {
       this.log("warn", `context fill for ${sessionId}: ${errorText(error)}`);
 
@@ -9450,13 +9556,21 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     }
   }
 
-  /** A top-level session's turn ended: run a compaction the model asked for that is still waiting,
-   *  and tell the model once when its context has come near automatic compaction, so it can pick
-   *  its own moment first. The line is injected for the next turn, never a turn of its own. */
+  /** A turn ended. A top-level session runs a compaction the model asked for that is still
+   *  waiting, or, when its context crossed a notice level since the last turn ended, is told so,
+   *  so it can pick its own moment before automatic compaction does: a line injected for the next
+   *  turn, never a turn of its own. A subagent's turn ending is its answer, so a text it stored
+   *  has nothing left to carry it. */
   async onAgentIdle(agent: Agent): Promise<void> {
     const sessionId = String(agent.id);
 
     if (this.isSubagentSession(sessionId)) {
+      this.callFill.delete(sessionId);
+
+      if (this.requestedCompactions.delete(sessionId)) {
+        await this.storeKeep(sessionId, "");
+      }
+
       return;
     }
 
@@ -9464,28 +9578,183 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       return void this.syncCompaction(sessionId);
     }
 
-    const share = this.config.compactNotice;
-
-    if (share <= 0) {
-      return;
-    }
-
-    const fill = await this.contextFill(sessionId);
+    const levels = this.config.compactNotices;
+    const fill = levels.length > 0 ? await this.contextFill(sessionId) : undefined;
 
     if (!fill) {
       return;
     }
 
-    if (!fillDue(fill, share)) {
-      return void this.fillNoticed.delete(sessionId);
+    const before = this.idleFill.get(sessionId);
+    this.idleFill.set(sessionId, fill.used);
+    const heard = this.noticed.get(sessionId);
+
+    if (heard) {
+      heard.turns++;
     }
 
-    if (this.fillNoticed.has(sessionId)) {
+    const level = noticeLevel(levels, fill, before);
+
+    if (level === undefined) {
       return;
     }
 
-    this.fillNoticed.add(sessionId);
-    this.injectNotice(agent, fillNotice(fill));
+    this.noticed.set(sessionId, { level: level + 1, turns: 0 });
+    this.injectNotice(agent, fillNotice(fill, level, before));
+  }
+
+  /** A model call in a session's turn reported its prompt, `used` tokens: the context as it
+   *  stands. Writes the record of a compaction that was waiting for this figure, and tells a
+   *  subagent when it crossed the first notice level. */
+  noteContext(sessionId: string, used: number): void {
+    this.writeRecord(sessionId, used);
+
+    if (this.isSubagentSession(sessionId)) {
+      void this.noticeWorker(sessionId, used).catch((cause: unknown) =>
+        this.log("warn", `subagent notice for ${sessionId}: ${errorText(cause)}`),
+      );
+    }
+  }
+
+  /** Tell a subagent, in the middle of its task, that its context crossed the first notice level
+   *  since its last model call, unless it already stored what must survive. Injected into the
+   *  running turn, so the CLI reads it at its next tool call. */
+  async noticeWorker(sessionId: string, used: number): Promise<void> {
+    const before = this.callFill.get(sessionId);
+    this.callFill.set(sessionId, used);
+    const first = this.config.compactNotices.filter((l) => l > 0).toSorted((x, y) => x - y)[0];
+
+    if (first === undefined || this.requestedCompactions.get(sessionId)?.filed) {
+      return;
+    }
+
+    const limits = await this.compactLimits(sessionId);
+    const fill = limits && { ...limits, used };
+    const agent = this.ctx?.agents?.get?.(asSessionId(sessionId));
+
+    if (!fill || !agent || noticeLevel([first], fill, before) === undefined) {
+      return;
+    }
+
+    this.noticed.set(sessionId, { level: 1, turns: 0 });
+    this.injectNotice(agent, workerNotice(fill));
+    await trace(
+      join(this.stateDir, "resume.log"),
+      `compaction ${sessionId}: told the subagent at ${used} tokens`,
+    );
+  }
+
+  /** A compaction the CLI made inside a turn, on its own or for a typed `/compact`: its hooks put a
+   *  stored `keep` back already (`COMPACT_HOOKS`), so it is not put back again, and the compaction
+   *  is recorded. */
+  compactedInTurn(
+    sessionId: string,
+    meta: BoundaryMeta | undefined,
+    summary: string | undefined,
+  ): void {
+    const ask = this.requestedCompactions.get(sessionId);
+    const subagent = this.isSubagentSession(sessionId);
+    const started = this.compactingSince.get(sessionId);
+    this.compactingSince.delete(sessionId);
+    const pre = Number(meta?.pre_tokens);
+    const took = Number(meta?.duration_ms);
+
+    this.recordCompaction(sessionId, {
+      trigger: meta?.trigger === "manual" ? "typed" : subagent ? "worker-auto" : "backstop",
+      asked: ask?.asked,
+      pre: Number.isFinite(pre) ? pre : undefined,
+      keep: ask?.filed ? ask.keep : "",
+      summary,
+      ms: Number.isFinite(took) ? took : started === undefined ? undefined : Date.now() - started,
+    });
+
+    if (!ask?.filed) {
+      return;
+    }
+
+    if (subagent) {
+      this.requestedCompactions.delete(sessionId);
+    } else {
+      ask.putBack = true;
+    }
+  }
+
+  /** Note a compaction for resume.log. Its line waits for the first model call after it to report
+   *  the context it left (`noteContext`); one still waiting when the next compaction comes is
+   *  written as it is. */
+  recordCompaction(
+    sessionId: string,
+    facts: Omit<CompactRecord, "notice" | "turns" | "keep" | "summary"> & {
+      keep: string;
+      summary: string | undefined;
+    },
+  ): void {
+    this.writeRecord(sessionId, undefined);
+    const heard = this.noticed.get(sessionId);
+    this.noticed.delete(sessionId);
+
+    this.compactRecords.set(sessionId, {
+      ...facts,
+      notice: heard?.level ?? 0,
+      turns: heard?.turns,
+      keep: estimateTokens(facts.keep),
+      summary: estimateTokens(facts.summary ?? ""),
+    });
+  }
+
+  /** Write a session's waiting compaction record to resume.log, one JSON object on one line, with
+   *  the context the first model call after it reported (null when none did). */
+  writeRecord(sessionId: string, after: number | undefined): void {
+    const record = this.compactRecords.get(sessionId);
+
+    if (!record) {
+      return;
+    }
+
+    this.compactRecords.delete(sessionId);
+    void trace(
+      join(this.stateDir, "resume.log"),
+      `compaction ${sessionId}: record ${JSON.stringify({ ...record, after: after ?? null })}`,
+    );
+  }
+
+  /** Put `keep` in the file beside the session's Claude transcript that the compaction hooks read
+   *  (`COMPACT_HOOKS`), or remove the file for an empty one. True when the text is there. Nothing
+   *  for a session with no Claude process (another route); a box that cannot be written is
+   *  logged. */
+  async storeKeep(
+    sessionId: string,
+    keep: string,
+    spec: { cwd: string; sessionId: string | null } | undefined = this.processFor(sessionId)?.spec,
+  ): Promise<boolean> {
+    if (!spec?.sessionId) {
+      return false;
+    }
+
+    try {
+      const loc = await this.transcriptLocation(spec.cwd, spec.sessionId);
+
+      if (!loc) {
+        return false;
+      }
+
+      const path = keepFileOf(loc.path);
+
+      if (keep === "") {
+        // A remote write keeps a `.bak` of the text it replaced.
+        await Promise.all([removeAt(loc.box, path), removeAt(loc.box, `${path}.bak`)]);
+
+        return false;
+      }
+
+      await writeAt(loc.box, path, keep);
+
+      return true;
+    } catch (error) {
+      this.log("warn", `keep file for ${sessionId}: ${errorText(error)}`);
+
+      return false;
+    }
   }
 
   /** Run `/compact` on the session's idle Claude Code, started on the last turn's spec when it is
@@ -9518,7 +9787,13 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     }
 
     const where = { cwd, claudeId };
-    const budget = await this.retentionBudget(sessionId);
+    const ask = this.requestedCompactions.get(sessionId);
+
+    // The model's own tail when it asked; dsh's retention for a compaction no one asked for.
+    const budget =
+      (ask && (await this.tailBudget(sessionId, ask.tail))) ??
+      (await this.retentionBudget(sessionId));
+
     const before = await this.readForRetention(where, budget);
     const instructions = before ? compactInstructions(before.text, budget) : undefined;
     let compacted = false;
@@ -9532,13 +9807,20 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       }
     };
 
+    // The command's argument carries the text and the put-back follows the compaction
+    // (`settleRequested`), so the hooks, which would put it back too, are given none.
+    if (ask?.filed) {
+      await this.storeKeep(sessionId, "", proc.spec);
+    }
+
     proc.busy = true;
     proc.compacting = true;
     proc.lastUsed = Date.now();
     signal?.addEventListener("abort", onAbort, { once: true });
+    const startedAt = Date.now();
 
     try {
-      const keep = this.requestedCompactions.get(sessionId)?.keep ?? "";
+      const keep = ask?.keep ?? "";
       const command = `/compact ${summaryInstructions(instructions, keepInstructions(keep))}`;
 
       if (!proc.write(buildInput(command, []))) {
@@ -9583,7 +9865,18 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     }
 
     const summary = await this.compactSummary(cwd, claudeId, preTokens);
-    await this.retainTail(sessionId, where, proc);
+
+    this.recordCompaction(sessionId, {
+      trigger: ask ? "model" : "backstop",
+      asked: ask?.asked,
+      pre: preTokens,
+      keep: ask?.keep ?? "",
+      summary,
+      ms: Date.now() - startedAt,
+      tailLevel: ask?.tail,
+    });
+
+    await this.retainTail(sessionId, { ...where, budget }, proc);
 
     return summary;
   }
@@ -9617,6 +9910,41 @@ export class ClaudeCodeAdapter extends LlmAdapter {
    *  for this session's route (`retainBudget`), over the window this plugin reports for it. Zero
    *  when the session's route cannot be read. */
   async retentionBudget(sessionId: string): Promise<number> {
+    const route = this.ranRoute(sessionId);
+
+    if (route === undefined) {
+      return 0;
+    }
+
+    const window = (await this.fullModelInfo(route.provider, route.model)).context?.contextWindow;
+
+    return retainBudget(this.compactionService(sessionId)?.config, route, window);
+  }
+
+  /** The verbatim tail of a compaction the model asked for, in tokens: the amount its `tail` level
+   *  names, at most `compactTailCap` of the window, so a small window keeps less. Undefined off
+   *  this plugin's routes, where dsh's own compaction keeps its own share. */
+  async tailBudget(sessionId: string, tail: TailLevel): Promise<number | undefined> {
+    const route = this.ranRoute(sessionId);
+
+    if (route?.provider !== this.providerId) {
+      return undefined;
+    }
+
+    const amount = {
+      short: this.config.compactTailShort,
+      normal: this.config.compactTailNormal,
+      full: this.config.compactTailFull,
+    }[tail];
+
+    const window = (await this.fullModelInfo(route.provider, route.model)).context?.contextWindow;
+
+    return window ? Math.min(amount, Math.floor(window * this.config.compactTailCap)) : amount;
+  }
+
+  /** The route a session's last request ran on, else its last turn's; undefined when neither is
+   *  on record. */
+  ranRoute(sessionId: string): { provider: string; model: string } | undefined {
     let ran: { provider?: string; model?: string } | undefined;
 
     try {
@@ -9629,14 +9957,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     const provider = ran?.provider ?? last?.provider;
     const model = ran?.model ?? last?.model;
 
-    if (provider === undefined || model === undefined) {
-      return 0;
-    }
-
-    const route = { provider, model };
-    const window = (await this.fullModelInfo(route.provider, route.model)).context?.contextWindow;
-
-    return retainBudget(this.compactionService(sessionId)?.config, route, window);
+    return provider === undefined || model === undefined ? undefined : { provider, model };
   }
 
   /** The end of a session's transcript, enough of it to hold `budget` tokens of rows and their
@@ -9684,7 +10005,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
    */
   async retainTail(
     sessionId: string,
-    where: { cwd: string; claudeId: string },
+    where: Retention,
     proc = this.processFor(sessionId),
   ): Promise<void> {
     const note = (line: string) =>
@@ -9707,7 +10028,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     }
 
     try {
-      const budget = await this.retentionBudget(sessionId);
+      const budget = where.budget ?? (await this.retentionBudget(sessionId));
       const planned = await this.readForRetention(where, budget);
 
       if (!planned) {
@@ -9735,6 +10056,12 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       const start = read.size - Buffer.byteLength(read.text.slice(edit.start));
       const end = start + Buffer.byteLength(read.text.slice(edit.start, edit.end));
       const done = await spliceAt(read.box, read.path, { start, end, size: read.size }, edit.line);
+      const record = this.compactRecords.get(sessionId);
+
+      if (done && record) {
+        record.tail = edit.tokens;
+      }
+
       await note(
         done
           ? `kept the newest ${edit.kept} rows (about ${edit.tokens} tokens) for the next --resume`

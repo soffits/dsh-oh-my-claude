@@ -67,15 +67,27 @@ export declare const usesStdin: (flags: Set<string> | null | undefined) => boole
  */
 export declare function dshToolsGuidance(tools?: ReadonlyArray<ToolSchema>, builtins?: ReadonlyArray<string>): string;
 /**
- * The people section for Claude Code's own compaction. The plugin's `/compact` passes it as the
- * command's argument, but the CLI also compacts by itself mid-turn when the context fills, and that
- * summary got none of it: it came back in English with the people's words only as quotes, and
- * replies to someone writing another language drifted into English after it. A PreCompact hook's
- * output is what the CLI adds to the instructions of an automatic compaction, so this hook prints
- * the same text for the `auto` trigger (the manual one already carries it).
+ * Hooks that carry the plugin's part into Claude Code's own compactions, the ones no `/compact`
+ * argument reaches: the CLI compacts by itself mid-turn when the context fills.
+ *
+ * `PreCompact` for the `auto` trigger prints the people and work sections every summary gets
+ * (without them the summary came back in English with the people's words only as quotes, and
+ * replies to someone writing another language drifted into English after it), then the text the
+ * model stored with the `compact` tool, if any: Claude Code adds a PreCompact hook's output to the
+ * summary's instructions. `SessionStart` for `compact` puts that text back word for word after the
+ * summary and removes it, since it has been delivered; its output is added to the context the
+ * compaction leaves. `$(cat)` drops the newline the file is written with. The plugin's own `/compact` passes all of this as its argument and puts the
+ * text back itself, so it removes the file first.
  */
-export declare const AUTO_COMPACT_HOOKS: {
+export declare const COMPACT_HOOKS: {
     PreCompact: {
+        matcher: string;
+        hooks: {
+            type: string;
+            command: string;
+        }[];
+    }[];
+    SessionStart: {
         matcher: string;
         hooks: {
             type: string;

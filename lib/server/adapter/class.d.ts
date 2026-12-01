@@ -2,7 +2,7 @@ import type { Spawner, SubprocessHandle, CliModel } from "../process.js";
 import type { PluginLoadError } from "../plugins.js";
 import { LlmAdapter } from "@deepseek-ai/dsh-llm";
 import type { GenerateOptions, LlmResolvedModelInfo, StreamChunk } from "@deepseek-ai/dsh-llm";
-import type { ContextFill } from "../self-compact.js";
+import type { CompactRequest, ContextFill, TailLevel } from "../self-compact.js";
 import type { ContextSource } from "../context-sources.js";
 import type { PickerRow } from "../sessions.js";
 import type { OmcEvent } from "../events.js";
@@ -30,6 +30,48 @@ import type { MirrorQueue, StreamState, TranscriptWatch } from "./transcript-wat
 import type { LoadedImage, LooseMessage, NativeCopies } from "./prompt.js";
 import { CommandRows } from "./lane.js";
 import type { IdleTarget, LiveTurn, ResultFrame, TurnRecord, TurnsReply, UltracodeState } from "./turn.js";
+/** Where a compaction's verbatim tail is kept and how many tokens of it: dsh's own retention for
+ *  the session's route when no budget is given. */
+type Retention = {
+    cwd: string;
+    claudeId: string;
+    budget?: number;
+};
+/** A `compact` call waiting for its compaction (`requestedCompactions`): what was asked, the fill
+ *  when it was asked, whether its text reached the file the hooks read, and whether they already
+ *  put it back. */
+type CompactAsk = CompactRequest & {
+    asked?: number;
+    filed?: boolean;
+    putBack?: boolean;
+};
+/** The fields of a `compact_boundary` frame's metadata the plugin reads, off the wire. */
+type BoundaryMeta = {
+    trigger?: unknown;
+    pre_tokens?: unknown;
+    duration_ms?: unknown;
+};
+/** What set a compaction off: the model's own call, dsh's or the CLI's threshold in a top-level
+ *  session, the CLI's threshold in a subagent, or a person's typed `/compact`. */
+type CompactTrigger = "model" | "backstop" | "worker-auto" | "typed";
+/** One compaction as resume.log records it, once the first model call after it has reported the
+ *  context it left (`after`). Tokens throughout; `keep` and `summary` are estimated from text. */
+interface CompactRecord {
+    trigger: CompactTrigger;
+    /** The context when the model called `compact`, for a compaction it asked for. */
+    asked?: number;
+    /** The context the CLI compacted, as its boundary reported it. */
+    pre?: number;
+    /** The last notice level heard before it (0 for none) and the turns ended since. */
+    notice: number;
+    turns?: number;
+    keep: number;
+    summary: number;
+    /** The newest stretch kept word for word, once it is in place. */
+    tail?: number;
+    ms?: number;
+    tailLevel?: TailLevel;
+}
 /** The LlmAdapter that drives the logged-in Claude Code CLI: it owns the live `claude` processes, bridges dsh's commands and routes into them, and mirrors their transcript back into dsh. */
 export declare class ClaudeCodeAdapter extends LlmAdapter {
     /** The context `apply` mounted this instance with. Read it through `ctx`. */
@@ -557,7 +599,11 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
         redactSecrets: import("@deepseek-ai/schemastery").default<boolean, boolean>;
         persistTodos: import("@deepseek-ai/schemastery").default<boolean, boolean>;
         cliCompaction: import("@deepseek-ai/schemastery").default<boolean, boolean>;
-        compactNotice: import("@deepseek-ai/schemastery").default<number, number>;
+        compactNotices: import("@deepseek-ai/schemastery").default<number[], number[]>;
+        compactTailShort: import("@deepseek-ai/schemastery").default<number, number>;
+        compactTailNormal: import("@deepseek-ai/schemastery").default<number, number>;
+        compactTailFull: import("@deepseek-ai/schemastery").default<number, number>;
+        compactTailCap: import("@deepseek-ai/schemastery").default<number, number>;
         refusalAsFailure: import("@deepseek-ai/schemastery").default<boolean, boolean>;
         continueAfterLimit: import("@deepseek-ai/schemastery").default<boolean, boolean>;
         debug: import("@deepseek-ai/schemastery").default<boolean, boolean>;
@@ -633,25 +679,37 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     readonly compactedSinceRequest: Set<string>;
     /** Sessions whose CLI compacted inside a turn, with where their transcript is: the newest rows
      *  are kept verbatim at the next turn's start (`settleRetention`). */
-    readonly owedRetention: Map<string, {
-        cwd: string;
-        claudeId: string;
-    }>;
+    readonly owedRetention: Map<string, Retention>;
     /** Sessions with a `syncCompaction` waiting or running, so one compaction syncs once. */
     readonly syncingCompactions: Set<string>;
     /** Sessions where a typed `/compact` is on its way to the CLI as the next turn. dsh's check before
      *  that turn's step is refused, or the CLI would compact twice, the second time a summary of its
      *  own summary; the turn's `compact_boundary` feeds `syncCompaction` instead. Cleared at turn start. */
     readonly compactQueued: Set<string>;
-    /** Compactions the model asked for with the `compact` tool, by dsh session id, with the text it
-     *  wants kept. Unlike an owed compaction they outlive a new turn: they run at the first idle
-     *  moment (`syncCompaction`) and are dropped only once they ran or failed. */
-    readonly requestedCompactions: Map<string, {
-        keep: string;
+    /** What the model asked for with the `compact` tool, by dsh session id. In a top-level session it
+     *  is a compaction to run: unlike an owed one it outlives a new turn, runs at the first idle
+     *  moment (`syncCompaction`) and is dropped only once it ran or failed. In a subagent, which
+     *  cannot pick the moment, it is only the text to carry through the next automatic compaction,
+     *  dropped when that ran or the turn ended. Either way a `keep` sits in a file beside the
+     *  transcript (`storeKeep`) for Claude Code's compaction hooks, and `putBack` says those hooks
+     *  already put it back after a compaction the CLI made on its own. */
+    readonly requestedCompactions: Map<string, CompactAsk>;
+    /** Each session's context at the end of its last turn, for the notice levels it crossed since
+     *  (`onAgentIdle`). In memory: after a restart the first turn end counts as a first measure. */
+    readonly idleFill: Map<string, number>;
+    /** Each subagent's context at its last model call, for the notice it gets mid-task. */
+    readonly callFill: Map<string, number>;
+    /** The last notice level each session heard (1 for the first) and the turns it ended since,
+     *  until a compaction, for the compaction's record. */
+    readonly noticed: Map<string, {
+        level: number;
+        turns: number;
     }>;
-    /** Sessions already told their context is near automatic compaction (`noticeFill`); told again
-     *  once a compaction has brought them back under the notice level. */
-    readonly fillNoticed: Set<string>;
+    /** When each session's running CLI compaction started, from its `compacting` frame. */
+    readonly compactingSince: Map<string, number>;
+    /** Each session's last compaction, waiting for the first model call after it to report what the
+     *  context came down to (`noteContext`), then written to resume.log as one line. */
+    readonly compactRecords: Map<string, CompactRecord>;
     /**
      * Shadow dsh's `/compact` for one Claude session with Claude Code's. dsh's global `/compact`
      * condenses dsh's own copy of the conversation, which Claude never reads, so typed in a Claude
@@ -1523,14 +1581,19 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      *  next turn compacts at its start instead. */
     syncCompaction(sessionId: string, retries?: number): Promise<void>;
     /**
-     * The `compact` tool: compact this session once its turn ends, putting `keep` back word for word
-     * after the summary. Answers the model with how full its context is now. A child agent's turn
-     * ending is its final answer, so there is no later moment to compact at there.
+     * The `compact` tool. In a top-level session: compact once its turn ends, keeping the newest
+     * `tail` of the conversation word for word and putting `keep` back after the summary; answers
+     * how full the context is and about how much the compaction frees. A subagent's turn ending is
+     * its final answer, so there is no later moment to compact at there: its text is stored for the
+     * automatic compaction that may come during the task. Either way the text also goes to the file
+     * Claude Code's compaction hooks read, so an automatic compaction before the requested one
+     * carries it too.
      */
-    requestCompaction(agent: Agent, keep: string): Promise<string>;
+    requestCompaction(agent: Agent, request: CompactRequest): Promise<string>;
     /** Close a compaction the model asked for, once dsh's compaction ran for the session: the kept
-     *  text goes in right after the summary, or a line says why nothing changed. Injected, not sent:
-     *  it waits for the session's next turn instead of opening one. */
+     *  text goes in right after the summary, unless Claude Code's hooks already put it back, or a
+     *  line says why nothing changed. Injected, not sent: it waits for the session's next turn
+     *  instead of opening one. */
     settleRequested(agent: Agent, outcome: {
         kind: "compacted";
     } | {
@@ -1539,15 +1602,51 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
         kind: "failed";
         why: string;
     }): void;
-    /** Queue one of this plugin's notices as context for the session's next request. */
+    /** Queue one of this plugin's notices as context for the session's next request: a running
+     *  turn takes it at its next step, which on a Claude route goes to the CLI's stdin at once. */
     injectNotice(agent: Agent, text: string): void;
+    /** A session's window and where its automatic compaction fires, for the route its next request
+     *  takes. Undefined before its first request or when the window is not known. */
+    compactLimits(sessionId: string): Promise<Omit<ContextFill, "used"> | undefined>;
     /** How full a session's context is, by dsh's own measure of its next request, and where its
      *  automatic compaction fires. Undefined before its first request or without a token meter. */
     contextFill(sessionId: string): Promise<ContextFill | undefined>;
-    /** A top-level session's turn ended: run a compaction the model asked for that is still waiting,
-     *  and tell the model once when its context has come near automatic compaction, so it can pick
-     *  its own moment first. The line is injected for the next turn, never a turn of its own. */
+    /** A turn ended. A top-level session runs a compaction the model asked for that is still
+     *  waiting, or, when its context crossed a notice level since the last turn ended, is told so,
+     *  so it can pick its own moment before automatic compaction does: a line injected for the next
+     *  turn, never a turn of its own. A subagent's turn ending is its answer, so a text it stored
+     *  has nothing left to carry it. */
     onAgentIdle(agent: Agent): Promise<void>;
+    /** A model call in a session's turn reported its prompt, `used` tokens: the context as it
+     *  stands. Writes the record of a compaction that was waiting for this figure, and tells a
+     *  subagent when it crossed the first notice level. */
+    noteContext(sessionId: string, used: number): void;
+    /** Tell a subagent, in the middle of its task, that its context crossed the first notice level
+     *  since its last model call, unless it already stored what must survive. Injected into the
+     *  running turn, so the CLI reads it at its next tool call. */
+    noticeWorker(sessionId: string, used: number): Promise<void>;
+    /** A compaction the CLI made inside a turn, on its own or for a typed `/compact`: its hooks put a
+     *  stored `keep` back already (`COMPACT_HOOKS`), so it is not put back again, and the compaction
+     *  is recorded. */
+    compactedInTurn(sessionId: string, meta: BoundaryMeta | undefined, summary: string | undefined): void;
+    /** Note a compaction for resume.log. Its line waits for the first model call after it to report
+     *  the context it left (`noteContext`); one still waiting when the next compaction comes is
+     *  written as it is. */
+    recordCompaction(sessionId: string, facts: Omit<CompactRecord, "notice" | "turns" | "keep" | "summary"> & {
+        keep: string;
+        summary: string | undefined;
+    }): void;
+    /** Write a session's waiting compaction record to resume.log, one JSON object on one line, with
+     *  the context the first model call after it reported (null when none did). */
+    writeRecord(sessionId: string, after: number | undefined): void;
+    /** Put `keep` in the file beside the session's Claude transcript that the compaction hooks read
+     *  (`COMPACT_HOOKS`), or remove the file for an empty one. True when the text is there. Nothing
+     *  for a session with no Claude process (another route); a box that cannot be written is
+     *  logged. */
+    storeKeep(sessionId: string, keep: string, spec?: {
+        cwd: string;
+        sessionId: string | null;
+    } | undefined): Promise<boolean>;
     /** Run `/compact` on the session's idle Claude Code, started on the last turn's spec when it is
      *  not running, and read back its summary. Undefined when the CLI could not or did not compact. */
     compactOnCli(sessionId: string, signal?: AbortSignal): Promise<string | undefined>;
@@ -1559,6 +1658,16 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      *  for this session's route (`retainBudget`), over the window this plugin reports for it. Zero
      *  when the session's route cannot be read. */
     retentionBudget(sessionId: string): Promise<number>;
+    /** The verbatim tail of a compaction the model asked for, in tokens: the amount its `tail` level
+     *  names, at most `compactTailCap` of the window, so a small window keeps less. Undefined off
+     *  this plugin's routes, where dsh's own compaction keeps its own share. */
+    tailBudget(sessionId: string, tail: TailLevel): Promise<number | undefined>;
+    /** The route a session's last request ran on, else its last turn's; undefined when neither is
+     *  on record. */
+    ranRoute(sessionId: string): {
+        provider: string;
+        model: string;
+    } | undefined;
     /** The end of a session's transcript, enough of it to hold `budget` tokens of rows and their
      *  bookkeeping, with the file's size at the read. Undefined with no budget, no transcript, or a
      *  box that cannot be read, which is logged. */
@@ -1580,10 +1689,7 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      * would end), for the next turn's start (`settleRetention`). Never throws; every outcome goes to
      * resume.log.
      */
-    retainTail(sessionId: string, where: {
-        cwd: string;
-        claudeId: string;
-    }, proc?: ClaudeProcess | undefined): Promise<void>;
+    retainTail(sessionId: string, where: Retention, proc?: ClaudeProcess | undefined): Promise<void>;
     /** A verbatim tail owed since a compaction inside a turn: kept now, at the next turn's start,
      *  before anything is written to the CLI. */
     settleRetention(sessionId: string): Promise<void>;
@@ -1658,3 +1764,4 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      *  rather than asked, since nobody is watching a side call. */
     oneShot(options: GenerateOptions): AsyncGenerator<StreamChunk>;
 }
+export {};

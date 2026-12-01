@@ -1,6 +1,7 @@
 // dsh's compaction of a Claude session answered by Claude Code's own: the route, the `/compact`
 // run on the session's CLI, the reuse of a summary the CLI already made, and the sync after it.
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ClaudeCodeAdapter, Config, registryKey } from "../adapter.js";
@@ -23,6 +24,8 @@ import type { CompactionFacts } from "./cli-compaction.js";
 import { tempDir } from "../test-tmp.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { projectDirName } from "./transcript-watch.js";
+import { keepFileOf } from "../self-compact.js";
+import type { CompactRequest } from "../self-compact.js";
 
 const facts = (o: Partial<CompactionFacts> = {}): CompactionFacts => ({
   enabled: true,
@@ -111,6 +114,21 @@ assert.equal(cliMidTurn({ ...idleCli, parked: "steer" }), true);
 
 const stateDir = tempDir("omc-cli-compaction-");
 const resumeLog = () => readFile(join(stateDir, "resume.log"), "utf8").catch(() => "");
+
+/** The last resume.log line matching `pattern`, waiting for a write still on its way. */
+const logLine = async (pattern: RegExp) => {
+  for (let i = 0; i < 200; i++) {
+    const found = (await resumeLog()).split("\n").findLast((l) => pattern.test(l));
+
+    if (found !== undefined) {
+      return found;
+    }
+
+    await sleep(5);
+  }
+
+  return undefined;
+};
 
 /** An adapter over a fake context carrying `ctx`, with `config`, writing its log under the suite's
  *  state dir. */
@@ -722,13 +740,16 @@ const keptRows = async (path: string) => {
 };
 
 /** An adapter whose session runs haiku, with dsh's retention and a transcript at `/work`. */
-const retaining = async (retainTokens: number) => {
-  const a = adapterWith({
-    sessions: sessionsWith({}, [], { provider: "claude-code", model: "claude-haiku-4-5" }),
-    services: {
-      compaction: { config: { retainTokens }, compactNow: notFaked("compaction.compactNow") },
+const retaining = async (retainTokens: number, config: Parameters<typeof Config>[0] = {}) => {
+  const a = adapterWith(
+    {
+      sessions: sessionsWith({}, [], { provider: "claude-code", model: "claude-haiku-4-5" }),
+      services: {
+        compaction: { config: { retainTokens }, compactNow: notFaked("compaction.compactNow") },
+      },
     },
-  });
+    config,
+  );
 
   a.claudeHome = tempDir("omc-retain-home-");
   const path = join(a.claudeHome, "projects", projectDirName("/work"), "claude-1.jsonl");
@@ -787,7 +808,7 @@ const compactingCli = (path: string) => {
   assert.equal(await a.compactionFromCli("s1"), "fresh summary");
   assert.match(
     written[0]!,
-    /"\/compact Open the summary[^"]*as they are\."/,
+    /"\/compact Open the summary[^"]*only proposed\."/,
     "no tail note when nothing is kept",
   );
   assert.equal(killed(), false);
@@ -854,6 +875,9 @@ const compactingCli = (path: string) => {
   assert.equal(await adapterWith().retentionBudget("s1"), 0, "no route on record: nothing kept");
 }
 
+/** A `compact` call with the default tail. */
+const ask = (keep: string): CompactRequest => ({ keep, tail: "normal" });
+
 // The `compact` tool: the model asks, the compaction runs once the agent is idle, on any route,
 // and what it asked to keep is injected after the summary for its next turn.
 {
@@ -907,7 +931,7 @@ const compactingCli = (path: string) => {
     }
   };
 
-  const reply = await a.requestCompaction(asAgent, "next: run the tests\n- keep the tail");
+  const reply = await a.requestCompaction(asAgent, ask("next: run the tests\n- keep the tail"));
   assert.match(reply, /runs once this turn ends/);
   assert.match(
     reply,
@@ -918,19 +942,19 @@ const compactingCli = (path: string) => {
   assert.deepEqual(calls, ["compactNow"]);
   assert.equal(a.requestedCompactions.has("s1"), false, "done once it ran");
   assert.equal(injected.length, 1);
-  assert.ok(injected[0]!.endsWith("\n\nnext: run the tests\n- keep the tail"), "word for word");
+  assert.ok(injected[0]!.includes("\n\nnext: run the tests\n- keep the tail\n\n"), "word for word");
 
   // Nothing to condense: nothing changed, so nothing is put back. A failure says why.
   injected.length = 0;
   answer = async () => null;
-  await a.requestCompaction(asAgent, "x");
+  await a.requestCompaction(asAgent, ask("x"));
   await settled();
   assert.deepEqual(injected, []);
   answer = async () => {
     throw new Error("summary rejected");
   };
 
-  await a.requestCompaction(asAgent, "x");
+  await a.requestCompaction(asAgent, ask("x"));
   await settled();
   assert.match(injected[0] ?? "", /did not run \(summary rejected\)/);
 
@@ -942,7 +966,7 @@ const compactingCli = (path: string) => {
 
   calls.length = 0;
   injected.length = 0;
-  await a.requestCompaction(asAgent, "later");
+  await a.requestCompaction(asAgent, ask("later"));
   await settled();
   await settled();
   assert.deepEqual(calls, ["compactNow", "compactNow"]);
@@ -951,28 +975,59 @@ const compactingCli = (path: string) => {
   await a.onAgentIdle(asAgent);
   await settled();
   assert.equal(a.requestedCompactions.has("s1"), false);
-  assert.match(injected[0] ?? "", /later$/);
+  assert.match(injected[0] ?? "", /\n\nlater\n\n/);
 
-  // The fill line: once past the level, again only after the context fell back under it.
+  // The fill lines: each level once, when a turn end finds the context past it and the last one
+  // found it below; again only after the context fell back under it.
   injected.length = 0;
+  used = 470_000;
+  await a.onAgentIdle(asAgent);
+  assert.deepEqual(injected, [], "under the first level");
+  used = 490_000;
   await a.onAgentIdle(asAgent);
   await a.onAgentIdle(asAgent);
   assert.equal(injected.length, 1, "said once");
-  assert.match(injected[0]!, /^\[Oh My Claude\] Context in use: 490k .* call compact/);
+  assert.match(
+    injected[0]!,
+    /^\[Oh My Claude\] Context in use: 490k .*roughly 5 more turns like the last one\. Keep working/,
+  );
+  used = 545_000;
+  await a.onAgentIdle(asAgent);
+  assert.equal(injected.length, 2, "the second level");
+  assert.match(injected[1]!, /545k .*before this turn ends\.$/);
+  assert.deepEqual(a.noticed.get("s1"), { level: 2, turns: 0 });
+  await a.onAgentIdle(asAgent);
+  assert.equal(injected.length, 2);
+  assert.deepEqual(a.noticed.get("s1"), { level: 2, turns: 1 }, "turns counted for the record");
   used = 100_000;
   await a.onAgentIdle(asAgent);
   used = 500_000;
   await a.onAgentIdle(asAgent);
-  assert.equal(injected.length, 2, "re-armed after a compaction");
-  const quiet = adapterWith(fillCtx(), { compactNotice: 0 });
+  assert.equal(injected.length, 3, "re-armed after a compaction");
+
+  // Kept in memory only: after a restart the first turn end past a level hears it once more.
+  const restarted = adapterWith(fillCtx());
+  injected.length = 0;
+  await restarted.onAgentIdle(asAgent);
+  await restarted.onAgentIdle(asAgent);
+  assert.equal(injected.length, 1);
+
+  const quiet = adapterWith(fillCtx(), { compactNotices: [] });
   injected.length = 0;
   await quiet.onAgentIdle(asAgent);
   assert.deepEqual(injected, [], "off");
 
-  // A subagent's turn ending is its answer: nothing is scheduled there.
+  // A subagent cannot pick the moment: its text is stored, not scheduled, and its turn ending
+  // drops it.
   const child = adapterWith(fillCtx({ origin: "subagent" }));
-  assert.match(await child.requestCompaction(asAgent, "x"), /only in a top-level session/);
+  assert.match(await child.requestCompaction(asAgent, ask("x")), /^Stored\./);
+  assert.equal(child.requestedCompactions.get("s1")?.keep, "x");
+  assert.equal(child.syncingCompactions.size, 0, "nothing runs");
+  assert.match(await child.requestCompaction(asAgent, ask("")), /^Nothing stored/);
   assert.equal(child.requestedCompactions.size, 0);
+  await child.requestCompaction(asAgent, ask("y"));
+  await child.onAgentIdle(asAgent);
+  assert.equal(child.requestedCompactions.size, 0, "its turn ended: nothing left to carry it");
 }
 
 // On a Claude route the kept text also reaches Claude Code's `/compact` instructions.
@@ -981,12 +1036,159 @@ const compactingCli = (path: string) => {
   const { proc, written } = cliAnswering([boundary]);
   a.processes.set(registryKey(a.providerId, "s1"), proc);
   a.compactSummary = async () => "fresh summary";
-  a.requestedCompactions.set("s1", { keep: "the next step\nis the tests" });
+  a.requestedCompactions.set("s1", { keep: "the next step\nis the tests", tail: "normal" });
   assert.equal(await a.compactionFromCli("s1"), "fresh summary");
   assert.match(
     written[0]!,
-    /"\/compact Open the summary .*The assistant asked for this compaction.*The text: the next step is the tests"/,
+    /"\/compact Open the summary .*The assistant wrote what must survive.*The text: the next step is the tests"/,
   );
+}
+
+// A compaction the model asks for keeps its own tail: the level's amount, at most a share of the
+// window. Haiku's 200k window caps every level at 70k by default; the levels and the cap are
+// settings. Off this plugin's routes dsh's own compaction keeps its own share.
+{
+  const haiku = (config: Parameters<typeof Config>[0] = {}) =>
+    adapterWith(
+      { sessions: sessionsWith({}, [], { provider: "claude-code", model: "claude-haiku-4-5" }) },
+      config,
+    );
+
+  assert.equal(await haiku().tailBudget("s1", "short"), 30_000);
+  assert.equal(await haiku().tailBudget("s1", "normal"), 70_000);
+  assert.equal(await haiku().tailBudget("s1", "full"), 70_000, "35% of 200k");
+  assert.equal(await haiku({ compactTailCap: 0.5 }).tailBudget("s1", "full"), 100_000);
+  assert.equal(await haiku({ compactTailShort: 5000 }).tailBudget("s1", "short"), 5000);
+
+  const other = adapterWith({
+    sessions: sessionsWith({}, [], { provider: "deepseek", model: "v4" }),
+  });
+
+  assert.equal(await other.tailBudget("s1", "normal"), undefined);
+}
+
+// The text the model stored sits beside the transcript for Claude Code's hooks. The plugin's own
+// `/compact` carries it in its argument and puts it back itself, so the file goes first; the tail
+// is the level the model asked for, and the compaction's record is written once the next model
+// call reports the context it left.
+{
+  const { a, path } = await retaining(1_000_000, { compactTailShort: 150 });
+  const { proc, written } = compactingCli(path);
+  a.processes.set(registryKey(a.providerId, "s1"), proc);
+  const keepFile = keepFileOf(path);
+  const filed = await a.storeKeep("s1", "the next step");
+  assert.equal(filed, true);
+  assert.equal((await readFile(keepFile, "utf8")).trim(), "the next step");
+  a.requestedCompactions.set("s1", { keep: "the next step", tail: "short", asked: 480_000, filed });
+  a.noticed.set("s1", { level: 1, turns: 2 });
+  assert.equal(await a.compactionFromCli("s1"), "fresh summary");
+  assert.equal(existsSync(keepFile), false, "removed before /compact");
+  assert.match(written[0]!, /The text: the next step"/);
+  assert.deepEqual(await keptRows(path), ["u3", "a3"], "the short tail, not dsh's whole retention");
+
+  assert.equal(a.compactRecords.get("s1")?.trigger, "model");
+  a.noteContext("s1", 64_000);
+  assert.equal(a.compactRecords.has("s1"), false);
+  const line = await logLine(/compaction s1: record .*"after":64000/);
+  const record = objectOf(parseJson(line?.slice(line.indexOf("{")) ?? "{}"));
+  assert.equal(record.trigger, "model");
+  assert.equal(record.asked, 480_000);
+  assert.equal(record.pre, 1234);
+  assert.equal(record.notice, 1);
+  assert.equal(record.turns, 2);
+  assert.equal(record.tailLevel, "short");
+  assert.ok(Number(record.tail) > 0, "the tail kept");
+  assert.ok(Number(record.keep) > 0 && Number(record.summary) > 0);
+  assert.equal(record.after, 64_000);
+  assert.equal(typeof record.ms, "number");
+  assert.equal(a.noticed.has("s1"), false, "a compaction ends the notice");
+}
+
+// A compaction the CLI made inside the turn: its hooks put the stored text back, so the
+// top-level session's own put-back adds nothing, while the requested compaction is still settled;
+// a subagent's text is spent. Each is recorded, and the next model call writes the record.
+{
+  const injected: Array<string> = [];
+
+  const agent = fakeAgent({
+    id: asSessionId("s1"),
+    inject: (m) => {
+      const part = m.content[0];
+      injected.push(part?.type === "text" ? part.text : "");
+    },
+  });
+
+  const top = adapterWith({ agents: { get: () => agent } });
+  top.requestedCompactions.set("s1", { keep: "k", tail: "normal", filed: true });
+  top.compactedInTurn("s1", { trigger: "auto", pre_tokens: 600_000, duration_ms: 40_000 }, "S");
+  assert.equal(top.requestedCompactions.get("s1")?.putBack, true);
+  top.settleRequested(agent, { kind: "compacted" });
+  assert.deepEqual(injected, [], "not put back twice");
+  assert.equal(top.compactRecords.get("s1")?.trigger, "backstop");
+  assert.equal(top.compactRecords.get("s1")?.ms, 40_000);
+
+  // Not filed (no Claude process to hold it): the plugin's own put-back still runs.
+  top.requestedCompactions.set("s1", { keep: "k2", tail: "normal" });
+  top.compactedInTurn("s1", { trigger: "auto" }, "S");
+  top.settleRequested(agent, { kind: "compacted" });
+  assert.match(injected[0] ?? "", /\n\nk2\n\n/);
+
+  const child = adapterWith({ sessions: sessionsWith({ origin: "subagent" }) });
+  child.requestedCompactions.set("s1", { keep: "k", tail: "normal", filed: true });
+  child.compactingSince.set("s1", Date.now() - 5000);
+  child.compactedInTurn("s1", { trigger: "auto", pre_tokens: 590_000 }, "S");
+  assert.equal(child.requestedCompactions.has("s1"), false, "spent");
+  assert.equal(child.compactRecords.get("s1")?.trigger, "worker-auto");
+  assert.ok((child.compactRecords.get("s1")?.ms ?? 0) >= 5000, "timed from its compacting frame");
+  child.compactedInTurn("s1", { trigger: "manual" }, "S");
+  assert.ok(await logLine(/record \{"trigger":"worker-auto".*"after":null\}/), "replaced");
+  assert.equal(child.compactRecords.get("s1")?.trigger, "typed");
+}
+
+// A subagent hears the first notice level in the middle of its task, once per crossing, unless it
+// already stored its text.
+{
+  const injected: Array<string> = [];
+
+  const agent = fakeAgent({
+    id: asSessionId("s1"),
+    inject: (m) => {
+      const part = m.content[0];
+      injected.push(part?.type === "text" ? part.text : "");
+    },
+  });
+
+  const a = adapterWith({
+    agents: { get: () => agent },
+    sessions: sessionsWith({ origin: "subagent" }, [], { provider: "deepseek", model: "v4" }),
+    llm: {
+      resolveModelInfo: async () => ({
+        provider: "deepseek",
+        id: "v4",
+        name: "v4",
+        context: { contextWindow: 1_000_000 },
+      }),
+    },
+    services: {
+      compaction: { config: { thresholdRatio: 0.6 }, compactNow: notFaked("compactNow") },
+    },
+  });
+
+  await a.noticeWorker("s1", 400_000);
+  await a.noticeWorker("s1", 470_000);
+  assert.deepEqual(injected, []);
+  await a.noticeWorker("s1", 485_000);
+  await a.noticeWorker("s1", 500_000);
+  assert.equal(injected.length, 1);
+  assert.match(injected[0]!, /485k of 1M .*Call compact with keep now/);
+  await a.noticeWorker("s1", 30_000);
+  a.requestedCompactions.set("s1", { keep: "k", tail: "normal", filed: true });
+  await a.noticeWorker("s1", 490_000);
+  assert.equal(injected.length, 1, "it stored its text already");
+  a.requestedCompactions.clear();
+  await a.noticeWorker("s1", 30_000);
+  await a.noticeWorker("s1", 490_000);
+  assert.equal(injected.length, 2, "re-armed after its compaction");
 }
 
 console.log("cli-compaction ok");

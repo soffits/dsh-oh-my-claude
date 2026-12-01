@@ -317,8 +317,8 @@ export function apply(ctx: PluginContext, config: Schemastery.TypeT<typeof Confi
     // so one instance registers them; each call goes to the instance that owns the session.
     ctx.inject?.(["tools"], (host) => {
       host.tools?.register?.(
-        compactTool<Agent>((agent, keep) =>
-          adapter.ownerFor(String(agent.id)).requestCompaction(agent, keep),
+        compactTool<Agent>((agent, request) =>
+          adapter.ownerFor(String(agent.id)).requestCompaction(agent, request),
         ),
       );
     });

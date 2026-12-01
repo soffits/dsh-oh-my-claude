@@ -34,8 +34,15 @@ export declare function compactInstructions(text: string, budget: number): strin
  * into English for someone who writes in another language.
  */
 export declare const PEOPLE_INSTRUCTIONS: string;
-/** The whole `/compact` argument: the people section, then each further note there is, in order
- *  (the verbatim-tail note, what the model asked to keep). */
+/**
+ * What every summary keeps of the work itself. Claude Code's own instructions ask for a general
+ * account; a compaction no one prepared (the automatic one, or one without a `keep`) otherwise
+ * drops the reasons behind decisions, the approaches that already failed, and the line between
+ * what was done and what was only proposed.
+ */
+export declare const WORK_INSTRUCTIONS: string;
+/** The whole `/compact` argument: the people section and the work section, then each further
+ *  note there is, in order (the verbatim-tail note, what the model asked to keep). */
 export declare const summaryInstructions: (...notes: Array<string | undefined>) => string;
 /** The boundary row as the CLI wrote it; only the metadata is touched. */
 /** The replacement for the compaction's boundary row, or why there is none. `start` and `end`

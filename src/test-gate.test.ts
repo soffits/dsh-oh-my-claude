@@ -12,7 +12,7 @@ import {
   testEnv,
 } from "./test-gate.js";
 import { gateEntryOf, testScriptIn } from "./test-gate-files.js";
-import { AUTO_COMPACT_HOOKS, buildArgs } from "./adapter/cli.js";
+import { COMPACT_HOOKS, buildArgs } from "./adapter/cli.js";
 import { Config } from "./adapter/config.js";
 import type { ClaudeEvent } from "./process.js";
 import { Translator } from "./translator.js";
@@ -133,8 +133,8 @@ const settingsOf = (args: Array<string>) => {
 
 const gated = buildArgs({ model: "m", config: new Config({ isolate: true }), testGate: block });
 
-// The Stop hook goes beside the auto-compact PreCompact hook every session process gets.
-assert.deepEqual(settingsOf(gated)?.hooks, { ...AUTO_COMPACT_HOOKS, ...block });
+// The Stop hook goes beside the compaction hooks every session process gets.
+assert.deepEqual(settingsOf(gated)?.hooks, { ...COMPACT_HOOKS, ...block });
 
 assert.equal(settingsOf(gated)?.autoMemoryEnabled, false, "isolate's settings stay");
 

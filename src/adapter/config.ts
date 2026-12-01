@@ -115,7 +115,11 @@ export type Config = {
   redactSecrets: boolean;
   persistTodos: boolean;
   cliCompaction: boolean;
-  compactNotice: number;
+  compactNotices: Array<number>;
+  compactTailShort: number;
+  compactTailNormal: number;
+  compactTailFull: number;
+  compactTailCap: number;
   debug: boolean;
   approvals: boolean;
   processIdleMs: number;
@@ -340,13 +344,43 @@ export const Config = z.object({
     .description(
       "When dsh compacts a Claude session, have that session's Claude Code run /compact (or reuse the compaction it just made) and hand dsh its summary, so both sides compact once, at dsh's threshold, with one summary. Claude Code is also started to compact on its own at dsh's threshold, so a long turn compacts inside the turn rather than at Claude Code's own (about 97% of the window). A session moving to another provider keeps dsh's own summarizer",
     ),
-  compactNotice: z
+  compactNotices: z
+    .array(z.number().min(0).max(1))
+    .default([0.8, 0.9])
+    .description(
+      "Notice levels, as shares of the way to automatic compaction. When a top-level session's context crosses one between two turn ends, its model is told how full it is at the end of that turn, so it can call the compact tool at a closed point first; the first level asks for that at the next closed point, a later one within the next turn. A subagent hears the first level in the middle of its task, since it cannot pick the moment and should store what must survive. A level is heard again after a compaction brought the context back under it. An empty list turns the lines off; the compact tool works either way",
+    ),
+  compactTailShort: z
+    .number()
+    .min(0)
+    .step(1)
+    .default(30_000)
+    .description(
+      "Tokens of the newest conversation a compaction the model asks for keeps word for word with `tail: short`. Capped by compactTailCap",
+    ),
+  compactTailNormal: z
+    .number()
+    .min(0)
+    .step(1)
+    .default(70_000)
+    .description(
+      "Tokens of the newest conversation a compaction the model asks for keeps word for word by default (`tail: normal`). Capped by compactTailCap",
+    ),
+  compactTailFull: z
+    .number()
+    .min(0)
+    .step(1)
+    .default(160_000)
+    .description(
+      "Tokens of the newest conversation a compaction the model asks for keeps word for word with `tail: full`. Capped by compactTailCap",
+    ),
+  compactTailCap: z
     .number()
     .min(0)
     .max(1)
-    .default(0.8)
+    .default(0.35)
     .description(
-      "When a session's context passes this share of the way to automatic compaction, tell its model once, at the end of a turn, how full it is, so it can call the compact tool at a natural break first. 0 turns the line off; the compact tool works either way",
+      "The most a model-requested compaction keeps word for word, as a share of the model's context window, whatever its tail level asks, so a small window keeps less. Automatic compaction keeps compaction-basic's retainTokens or retainRatio instead",
     ),
   refusalAsFailure: z
     .boolean()
