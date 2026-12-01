@@ -119,7 +119,9 @@ interface CallResult {
 export type JsonRpcResult = {
     protocolVersion: string;
     capabilities: {
-        tools: Record<string, never>;
+        tools: {
+            listChanged: boolean;
+        };
     };
     serverInfo: {
         name: string;
@@ -160,8 +162,11 @@ export interface RpcEnv {
     deferTools?: ReadonlyArray<string>;
     log?: (level: string, msg: string) => void;
 }
+/** The tools a tools/list answers `env.agent` with right now: dsh's, then the bridge's own the
+ *  host provided. */
+export declare function listedTools({ tools, agent, open, prompt, wait, hidden, alwaysLoad, deferTools, }: RpcEnv): Array<ListedTool>;
 /** One JSON-RPC request against the tools visible to `agent`. Returns null for notifications. */
-export declare function handleRpc(msg: JsonRpcRequest, { tools, agent, signal, version, open, prompt, wait, relay, mode, hidden, alwaysLoad, deferTools, log, }: RpcEnv): Promise<JsonRpcReply | null>;
+export declare function handleRpc(msg: JsonRpcRequest, env: RpcEnv): Promise<JsonRpcReply | null>;
 /** What the adapter hands the bridge. */
 export interface BridgeOptions {
     log: (level: string, msg: string) => void;

@@ -8,6 +8,8 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ### Fixed
 
+- A dsh tool that turns on while a Claude session runs (a skill that switches tools on when it loads, such as `office` with `office_render` and `office_convert`) now reaches Claude at its next step. The bridge answered the tool list once per Claude process and never said it could change, so the new tools stayed missing from the turn and from ToolSearch. It now declares `tools.listChanged`, and the first tool call after the list changes carries `notifications/tools/list_changed` ahead of its result, so Claude Code lists again.
+
 - A session rebuilt from its Claude transcript (restored after its dsh session was deleted, or reseeded) now shows the messages you sent while Claude was working, each opening the exchange Claude's answer to it belongs to. On this box a third of a session's prompts went missing that way. dsh's own notices, which reach Claude the same way, stay out. This works for messages sent from this version on; older transcripts do not record which messages were yours.
 
 - Reopening a session from the Restore tab no longer adds a turn the session already has. A slash command sent bare (dsh's session context or model-change note attached to it), a model switch, an image sent alone, and Claude Code's compaction summary each read as new, and the turn was appended a second time with all of Claude's steps in it. A session restored or mirrored from a terminal transcript no longer shows the compaction summary as a message you sent, and the steps after a compaction stay in the turn they belong to.
