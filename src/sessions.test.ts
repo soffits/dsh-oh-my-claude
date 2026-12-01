@@ -25,9 +25,9 @@ import {
   isSettingsScope,
   SETTINGS_SCOPES,
   SSH_TRANSCRIPT_LISTER,
-  storedHolds,
   readHints,
 } from "./sessions.js";
+import { storedHolds } from "./recall-prompts.js";
 import { projectDirName } from "./adapter.js";
 import { managedDir } from "./instructions.js";
 import type {
@@ -210,15 +210,36 @@ import type {
     "utf8",
   );
 
+  // A session with a dsh log as well as a transcript. The log holds a message sent mid-turn that
+  // the transcript has no user row for; the transcript holds an image prompt with the plugin's note.
+  const DSH_SID = "session-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  // A session whose transcript is gone: a repair moved it aside, or the CLI never wrote one.
+  const NO_TRANSCRIPT_SID = "session-cccccccc-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+  const typed = (seq: number, kind: string, text: string): SessionEvent => ({
+    type: "user/message",
+    seq,
+    time: seq,
+    data: { source: { kind }, content: [{ type: "text", text }] },
+  });
+
+  const dshLog = [
+    typed(0, "user", "look at this"),
+    typed(1, "user", "sent while busy"),
+    typed(2, "subagent-settled", "Background subagent x finished"),
+  ];
+
   const routes = fakeRouteHost({
     // The instructions routes only answer for a directory a dsh session is open in, so the
     // fake registry has to know the one the assertions below use.
     persisted: [
       { id: "sid1", cwd: "/work/app" },
+      { id: DSH_SID, cwd: "/work/app" },
       { id: "sid2", cwd: localWorkspace },
       { id: "sid3", cwd: sshWorkspace },
       { id: "sid4", cwd: repoSub },
     ],
+    logs: { [DSH_SID]: dshLog, [NO_TRANSCRIPT_SID]: [typed(0, "user", "only in the log")] },
   });
 
   registerSessionRoutes(routes.ctx, {
@@ -227,7 +248,8 @@ import type {
     projectDir: (cwd: string) => [join(tmp, "claude", "projects", projectDirName(cwd))],
     projectsDir: [join(tmp, "claude", "projects")],
     startedIds: async () => [],
-    claudeIdOf: (id: string) => id,
+    // A dsh id maps to a transcript id of its own, as `claudeSessionId` hashes one on a real box.
+    claudeIdOf: (id: string) => id.replace(/^session-/, ""),
     configDir: join(tmp, "claude"),
     boxesPath,
     importedDir: join(tmp, "imported"),
@@ -571,6 +593,187 @@ import type {
     JSON.stringify({ session: "sid1", uuid: "nope" }),
   );
   assert.equal(r.error, "session and uuid required");
+
+  // A message sent mid-turn, marked when the plugin wrote it, folds as its own exchange: recall
+  // walks it, the Rewind tab leaves it out (the CLI holds no user message to rewind to).
+  {
+    const { typedSteerUuid } = await import("./typed-steers.js");
+
+    await writeFile(
+      join(tmp, "claude", "projects", projectDirName(cwd), "steer1.jsonl"),
+      line({
+        type: "user",
+        uuid: "s-1",
+        timestamp: "2026-09-05T10:00:00Z",
+        message: { role: "user", content: [{ type: "text", text: "start it" }] },
+      }) +
+        line({
+          type: "assistant",
+          uuid: "s-a1",
+          timestamp: "2026-09-05T10:00:01Z",
+          message: {
+            id: "sm1",
+            role: "assistant",
+            content: [{ type: "tool_use", id: "toolu_s1", name: "Bash", input: {} }],
+          },
+        }) +
+        line({
+          type: "user",
+          uuid: "s-r1",
+          timestamp: "2026-09-05T10:00:02Z",
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "toolu_s1", content: "ok" }],
+          },
+        }) +
+        line({
+          type: "attachment",
+          uuid: "s-q1",
+          timestamp: "2026-09-05T10:00:03Z",
+          attachment: {
+            type: "queued_command",
+            prompt: [{ type: "text", text: "sent while it ran" }],
+            source_uuid: typedSteerUuid(),
+            commandMode: "prompt",
+          },
+        }) +
+        line({
+          type: "assistant",
+          uuid: "s-a2",
+          timestamp: "2026-09-05T10:00:04Z",
+          message: { id: "sm2", role: "assistant", content: [{ type: "text", text: "noted" }] },
+        }),
+    );
+
+    const at = `session=steer1&cwd=${encodeURIComponent(cwd)}`;
+
+    r = await respond("GET", `/dsh-oh-my-claude/rewind?${at}&full=1`);
+    assert.deepEqual(
+      rowsOf(r.prompts, { text: "string" }).map((p) => p.text),
+      ["start it"],
+      "Rewind leaves the mid-turn message out",
+    );
+    r = await respond("GET", `/dsh-oh-my-claude/rewind?${at}&full=1&recall=1`);
+    assert.deepEqual(
+      rowsOf(r.prompts, { text: "string" }).map((p) => p.text),
+      ["sent while it ran", "start it"],
+      "recall walks it",
+    );
+    // Gone again, so the workspace history below reads the transcripts it was written for.
+    await rm(join(tmp, "claude", "projects", projectDirName(cwd), "steer1.jsonl"));
+  }
+
+  // Rewind and recall on a session that has a dsh log. The Rewind tab (`full=1`) needs each row's
+  // transcript uuid, so it reads the transcript even then; recall (`recall=1`) reads the log.
+  const sha = "a0e12ac038b85d09989d5303ca1dcfda743a17a89c5798719d8abed067aa3318";
+  const note = `[Image "image.png" (sha256:${sha}): the copy shown above is saved at "/x.png" (image/png). Read that path with your file tools when it is needed again.]`;
+  await writeFile(
+    join(
+      tmp,
+      "claude",
+      "projects",
+      projectDirName(cwd),
+      "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl",
+    ),
+    line({
+      type: "user",
+      uuid: "u-img",
+      timestamp: "2026-09-05T10:00:00Z",
+      message: {
+        role: "user",
+        content: [
+          { type: "text", text: `look at this\n\n${note}` },
+          { type: "image", source: { type: "base64", media_type: "image/png", data: "" } },
+        ],
+      },
+    }) +
+      line({
+        type: "assistant",
+        uuid: "a-img",
+        timestamp: "2026-09-05T10:00:01Z",
+        message: { id: "m3", role: "assistant", content: [{ type: "text", text: "reply" }] },
+      }) +
+      // Typed in a terminal on the same session: the transcript has it, the log does not.
+      line({
+        type: "user",
+        uuid: "u-term",
+        timestamp: "2026-09-05T10:02:00Z",
+        message: { role: "user", content: [{ type: "text", text: "typed in a terminal" }] },
+      }) +
+      line({
+        type: "assistant",
+        uuid: "a-term",
+        timestamp: "2026-09-05T10:02:01Z",
+        message: { id: "m4", role: "assistant", content: [{ type: "text", text: "reply" }] },
+      }),
+  );
+  const at = `session=${DSH_SID}&cwd=${encodeURIComponent(cwd)}`;
+  r = await respond("GET", `/dsh-oh-my-claude/rewind?${at}&full=1`);
+  assert.deepEqual(
+    rowsOf(r.prompts, { id: "string", text: "string" }).map((p) => [p.id, p.text]),
+    [
+      ["u-term", "typed in a terminal"],
+      ["u-img", "look at this\n[image]"],
+    ],
+    "the Rewind tab keeps its uuids, loses the image note, keeps the [image] marker",
+  );
+  r = await respond("GET", `/dsh-oh-my-claude/rewind?${at}`);
+  assert.deepEqual(
+    rowsOf(r.prompts, { text: "string" }).map((p) => p.text),
+    ["typed in a terminal", "look at this\n[image]"],
+    "a Rewind label carries no image note either",
+  );
+  r = await respond("GET", `/dsh-oh-my-claude/rewind?${at}&full=1&recall=1`);
+  assert.deepEqual(
+    rowsOf(r.prompts, { text: "string" }).map((p) => p.text),
+    ["typed in a terminal", "sent while busy", "look at this"],
+    "recall reads dsh's log: the mid-turn message is there, the notice is not",
+  );
+  r = await respond(
+    "GET",
+    `/dsh-oh-my-claude/rewind?session=sid1&cwd=${encodeURIComponent(cwd)}&full=1&recall=1`,
+  );
+  assert.deepEqual(
+    rowsOf(r.prompts, { text: "string" }).map((p) => p.text),
+    ["second prompt", "first prompt"],
+    "an id with no dsh log falls back to the transcript",
+  );
+  r = await respond("GET", `/dsh-oh-my-claude/history?${at}&scope=session`);
+  assert.deepEqual(
+    rowsOf(r.prompts, { text: "string" }).map((p) => p.text),
+    ["typed in a terminal", "sent while busy", "look at this"],
+    "Ctrl+R's session scope reads dsh's log too",
+  );
+
+  // The workspace scope reads each transcript a dsh session owns from that session's log, and
+  // folds the rest (sid1 has no log). Recall by a bare transcript id, a fresh session's fallback,
+  // finds the owning session's log the same way.
+  r = await respond("GET", `/dsh-oh-my-claude/history?${at}&scope=workspace`);
+  assert.deepEqual(
+    rowsOf(r.prompts, { text: "string" })
+      .map((p) => p.text)
+      .toSorted(),
+    ["first prompt", "look at this", "second prompt", "sent while busy", "typed in a terminal"],
+    "the workspace scope holds the mid-turn message and no image note",
+  );
+  r = await respond(
+    "GET",
+    `/dsh-oh-my-claude/rewind?session=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee&cwd=${encodeURIComponent(cwd)}&full=1&recall=1`,
+  );
+  assert.deepEqual(
+    rowsOf(r.prompts, { text: "string" }).map((p) => p.text),
+    ["typed in a terminal", "sent while busy", "look at this"],
+    "a transcript id finds the dsh session that owns it",
+  );
+  r = await respond(
+    "GET",
+    `/dsh-oh-my-claude/history?session=${NO_TRANSCRIPT_SID}&cwd=${encodeURIComponent(cwd)}&scope=session`,
+  );
+  assert.deepEqual(
+    rowsOf(r.prompts, { text: "string" }).map((p) => p.text),
+    ["only in the log"],
+    "a session with a log and no transcript reads its log, not another session's transcript",
+  );
 
   // Workspace search finds a transcript by its text, with grep and without it. An empty PATH
   // makes the grep spawn fail the way it does on a box that has none, and the server narrows the
@@ -2465,13 +2668,15 @@ console.log("sessions ok");
   );
 
   const run = async (
-    transcriptRows: Array<TranscriptLine>,
-    opts: { owned?: boolean; openTail?: boolean } = {},
+    transcriptRows: ReadonlyArray<object>,
+    opts: { owned?: boolean; openTail?: boolean; log?: ReadonlyArray<SessionEvent> } = {},
   ) => {
+    const log = opts.log ?? stored;
+
     f.writeLog(
       id,
       cwd,
-      opts.openTail ? stored.filter((e) => !(e.type === "turn/end" && e.data.turn === 2)) : stored,
+      opts.openTail ? log.filter((e) => !(e.type === "turn/end" && e.data.turn === 2)) : log,
     );
     f.writeTranscript(tid, cwd, transcriptRows);
     f.own(id, opts.owned === true);
@@ -2544,6 +2749,183 @@ console.log("sessions ok");
     ),
     true,
   );
+
+  // Shapes read off this box's logs on 2026-11-30, where a reopen appended a turn dsh already had,
+  // with all of its steps. Each must leave the log alone; the last, a new terminal turn with a new
+  // tool call, must still fold.
+  /** `rows` serialised and folded into the events a stored log would hold. */
+  const storedFrom = (rows: ReadonlyArray<object>) =>
+    toSessionEvents(foldTranscript(rows.map((r) => JSON.stringify(r)).join("\n") + "\n"), 4);
+
+  /** Transcript rows: `transcript(2)` with prompt 2 replaced by `content` under `uuid`, and an
+   *  answer to it that calls one tool, `call`. A stored log is built with another uuid than the
+   *  transcript's, as dsh gives a prompt it sends an id of its own. */
+  const withSecond = (content: unknown, call = "toolu_two", uuid = "u2") => {
+    const rows: Array<object> = transcript(2).slice(0, 2);
+
+    rows.push(
+      {
+        type: "user",
+        uuid,
+        cwd,
+        timestamp: "2026-09-05T10:02:00Z",
+        message: { role: "user", content },
+      },
+      {
+        type: "assistant",
+        uuid: "a2",
+        parentUuid: "u2",
+        cwd,
+        timestamp: "2026-09-05T10:02:01Z",
+        message: {
+          id: "m2",
+          role: "assistant",
+          content: [{ type: "tool_use", id: call, name: "Bash", input: { command: "ls" } }],
+        },
+      },
+      {
+        type: "user",
+        uuid: "r2",
+        parentUuid: "a2",
+        cwd,
+        timestamp: "2026-09-05T10:02:02Z",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: call, content: "ok" }],
+        },
+      },
+    );
+
+    return rows;
+  };
+
+  /** The CLI's markup for a slash command `/name` sent with `args`. */
+  const command = (name: string, args: string) =>
+    `<command-message>${name}</command-message>\n<command-name>/${name}</command-name>\n<command-args>${args}</command-args>`;
+
+  const reminder =
+    "<system-reminder>\nThe following information describes your current session:\n\nCurrent working directory: x\n</system-reminder>";
+
+  // dsh stored the bare command as typed; the CLI's markup holds dsh's block as the whole args.
+  const typedBurn = storedFrom(
+    withSecond([{ type: "text", text: "/burn " }], "toolu_burn", "dsh-2"),
+  );
+
+  r = await run(withSecond(command("burn", reminder), "toolu_burn"), { log: typedBurn });
+  assert.equal(r.out.turnsAdded, 0, "a bare command carrying dsh's reminder is the stored command");
+  r = await run(
+    withSecond(
+      command(
+        "burn",
+        "[model changed: assistant turns above this point were generated by a; the session continues with b]",
+      ),
+      "toolu_burn",
+    ),
+    { log: typedBurn },
+  );
+  assert.equal(
+    r.out.turnsAdded,
+    0,
+    "a bare command carrying dsh's model note is the stored command",
+  );
+
+  /** `transcript(2)` with prompt 2 a bare `/burn` whose args are `args`, and no tool call: only
+   *  the prompt can say the turn is stored. */
+  const textOnly = (args: string) => {
+    const rows = transcript(2);
+    const second = rows[2];
+
+    assert.ok(second);
+    second.message.content = command("burn", args);
+
+    return rows;
+  };
+
+  const typedBurnText = storedFrom(
+    transcript(2, ["prompt 1", "/burn "]).map((row) =>
+      row.uuid === "u2" ? { ...row, uuid: "dsh-2" } : row,
+    ),
+  );
+
+  r = await run(textOnly(reminder), { log: typedBurnText });
+  assert.equal(r.out.turnsAdded, 0, "with no tool call, the blank line before dsh's block matches");
+
+  // A turn dsh ran whose prompt the transcript holds in another form (an image sent alone reaches
+  // the CLI as "(see attached)"): its tool call is in the log.
+  const imageOnly = storedFrom(
+    withSecond([{ type: "text", text: "the stored form" }], "toolu_image", "dsh-2"),
+  );
+
+  r = await run(withSecond([{ type: "text", text: "(see attached)" }], "toolu_image"), {
+    log: imageOnly,
+  });
+  assert.equal(r.out.turnsAdded, 0, "a turn whose tool call the log holds is stored");
+
+  // Claude Code's compaction summary is not a prompt: no turn opens on it.
+  const compacted: Array<object> = [
+    ...transcript(2),
+    {
+      type: "user",
+      uuid: "c1",
+      cwd,
+      isCompactSummary: true,
+      timestamp: "2026-09-05T10:03:00Z",
+      message: {
+        role: "user",
+        content:
+          "This session is being continued from a previous conversation that ran out of context.",
+      },
+    },
+    {
+      type: "assistant",
+      uuid: "ac",
+      parentUuid: "c1",
+      cwd,
+      timestamp: "2026-09-05T10:03:01Z",
+      message: { id: "mc", role: "assistant", content: [{ type: "text", text: "picking up" }] },
+    },
+  ];
+
+  r = await run(compacted);
+  assert.equal(r.out.turnsAdded, 0, "a compaction summary opens no turn");
+
+  // Control: a terminal turn after all that, with a call the log has never seen, still folds.
+  const later = withSecond(command("burn", reminder), "toolu_burn");
+
+  later.push(
+    {
+      type: "user",
+      uuid: "u3",
+      cwd,
+      timestamp: "2026-09-05T10:04:00Z",
+      message: { role: "user", content: [{ type: "text", text: "typed at a terminal" }] },
+    },
+    {
+      type: "assistant",
+      uuid: "a3",
+      parentUuid: "u3",
+      cwd,
+      timestamp: "2026-09-05T10:04:01Z",
+      message: {
+        id: "m3",
+        role: "assistant",
+        content: [{ type: "tool_use", id: "toolu_fresh", name: "Bash", input: { command: "pwd" } }],
+      },
+    },
+    {
+      type: "user",
+      uuid: "r3",
+      parentUuid: "a3",
+      cwd,
+      timestamp: "2026-09-05T10:04:02Z",
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "toolu_fresh", content: "/x" }],
+      },
+    },
+  );
+  r = await run(later, { log: typedBurn });
+  assert.equal(r.out.turnsAdded, 1, "a genuinely new terminal turn still folds");
 
   // What dsh stored against what the CLI's transcript holds for the same message. Each pair below
   // was read off a real log and its transcript; the comparison before this one called all but the

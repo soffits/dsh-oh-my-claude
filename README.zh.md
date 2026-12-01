@@ -59,7 +59,7 @@
 
 ## 安装
 
-需要 Claude Code CLI 在 `PATH` 上并已登录（`claude --version` 能运行，打开 `claude` 不会要求登录），以及 dsh 0.2（0.2.2-alpha.2 或更新版本）。dsh 0.2.0 或 0.2.1 请安装 1.5.14（`dsh-oh-my-claude@dsh-0.2.1`）；dsh 0.1.x 请按下方兼容性表格安装对应的 npm 标签。别的都不需要：没有 API key，没有 Node 构建步骤。
+需要 Claude Code CLI 在 `PATH` 上并已登录（`claude --version` 能运行，打开 `claude` 不会要求登录），以及 dsh 0.2（0.2.3-alpha.3 或更新版本）。dsh 0.2.2-alpha.2 至 0.2.3-alpha.2 请安装 1.7.1（`dsh-oh-my-claude@1.7.1`）；dsh 0.2.0 或 0.2.1 请安装 1.5.14（`dsh-oh-my-claude@dsh-0.2.1`）；dsh 0.1.x 请按下方兼容性表格安装对应的 npm 标签。别的都不需要：没有 API key，没有 Node 构建步骤。
 
 **通过 dsh 的插件页面**，在 Web 应用或 DSH Desktop 中：
 
@@ -105,7 +105,8 @@ dsh 只发布预发行版，客户端 API 也会在版本之间变动，所以�
 
 | 插件 | 可运行于 dsh | 测试于 dsh | npm 标签 |
 | --- | --- | --- | --- |
-| 1.7.1 | 0.2.2-alpha.2 至 0.2.3-alpha.2 | 0.2.3-alpha.2 | `latest` |
+| 1.7.2 | 0.2.3-alpha.3 | 0.2.3-alpha.3 | `latest` |
+| 1.7.1 | 0.2.2-alpha.2 至 0.2.3-alpha.2 | 0.2.3-alpha.2 | 无，请安装 `dsh-oh-my-claude@1.7.1` |
 | 1.7.0 | 0.2.2-alpha.2 至 0.2.3-alpha.2 | 0.2.3-alpha.2 | 无，已由 1.7.1 取代 |
 | 1.6.10 | 0.2.2-alpha.2 至 0.2.2-rc.5 | 0.2.2-rc.5 | `dsh-0.2.2` |
 | 1.6.9 | 0.2.2-alpha.2 至 0.2.2-rc.5 | 0.2.2-rc.5 | 无，已由 1.6.10 取代 |
