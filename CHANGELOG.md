@@ -8,6 +8,7 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ### Changed
 
+- The descriptions and errors of the bridge's own tools (`open_session`, `prompt_session`, `wait_session`) say "agent session" and "the harness" instead of naming the harness, so the text the model reads is the same on any harness. Tool names and the `mcp__dsh__` prefix are unchanged.
 - The Node the plugin declares is 24.9, up from 22.15. Nothing changes for anyone running dsh: dsh 0.2.2 and later already need Node 24.9, so the old figure promised a Node the plugin never ran on.
 - The fork's own additions (the `compact` tool, the verbatim tail, `deferTools`, `panel` and `permissionControl`, `resumeAfterRestart`, and the sender on `open_session` and `prompt_session` messages) now pass the same lint rules as the rest of the plugin. Their tests use the typed fakes, and transcript rows are checked before they are read instead of cast. They behave as before.
 
