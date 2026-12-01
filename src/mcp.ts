@@ -11,6 +11,7 @@
 // bridge served only there is unreachable and Claude sees zero dsh tools. Plain `dsh web` has no
 // gate and keeps the web server route alone, whose port is the one dsh was started on. The web
 // server route is registered either way, and is the fallback when the listener cannot start.
+import { TYPED_META } from "./typed-steers.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { idOf, isRec } from "./decode.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
@@ -76,13 +77,15 @@ const PROTOCOL = "2025-06-18";
 const BODY_LIMIT = 1024 * 1024;
 
 /** dsh tools Claude Code already has natively; proxying them would only confuse the model.
- *  `str_replace_editor` is the file editor some presets offer in place of `edit`. */
+ *  `str_replace_editor` is the file editor some presets offer in place of `edit`; `apply_patch`
+ *  is registered beside `edit` by default since dsh 0.2.3-alpha.3. */
 export const HIDDEN = new Set([
   "read",
   "write",
   "edit",
   "multi_edit",
   "str_replace_editor",
+  "apply_patch",
   "glob",
   "grep",
   "ls",
@@ -99,6 +102,7 @@ const NATIVE_TWINS = {
   edit: ["Edit", "MultiEdit"],
   multi_edit: ["Edit", "MultiEdit"],
   str_replace_editor: ["Edit", "MultiEdit"],
+  apply_patch: ["Edit", "MultiEdit"],
   glob: ["Glob"],
   grep: ["Grep"],
   ls: ["LS", "Glob"],
@@ -128,7 +132,7 @@ export function hiddenFor(builtins: ReadonlyArray<string>): ReadonlySet<string> 
 
 /** dsh's file tools that change files. Bridged only when `builtinTools` leaves their Claude Code
  *  twin out, and then listed without the read-only hint, so Claude Code runs them one at a time. */
-const FILE_WRITERS = new Set(["write", "edit", "multi_edit", "str_replace_editor"]);
+const FILE_WRITERS = new Set(["write", "edit", "multi_edit", "str_replace_editor", "apply_patch"]);
 
 /** dsh's code-mode tool: under a PTC preset it is the only tool the model may call directly. */
 export const RUN_CODE = "run_code";
@@ -153,7 +157,27 @@ const bridgedSchemas = (
 ): Array<ToolSchema> => {
   const runCode = codeModeTool(agent);
 
-  return runCode ? [runCode] : tools.schemas(agent).filter((t) => !hidden.has(t.name));
+  if (runCode) {
+    return [runCode];
+  }
+
+  // dsh 0.2.3 lists whole definitions through `getAll`; 0.2.2 has `schemas`, already schemas only.
+  const listed = tools.getAll ? tools.getAll(agent).map(schemaOf) : (tools.schemas?.(agent) ?? []);
+
+  return listed.filter((t) => !hidden.has(t.name));
+};
+
+/** The model-facing fields of a dsh tool definition, as dsh's own `projectToolSchema` keeps them:
+ *  the definition also carries `execute` and its output renderer, which must not reach a digest
+ *  or a tools/list reply. `parameters` is shared, not copied; nothing here mutates it. */
+const schemaOf = ({ name, description, parameters, deferLoading }: ToolSchema): ToolSchema => {
+  const schema: ToolSchema = { name, description, parameters };
+
+  if (deferLoading) {
+    schema.deferLoading = deferLoading;
+  }
+
+  return schema;
 };
 
 /** Bridge-only tool: a new top-level dsh session (sidebar row), not a child of the caller. */
@@ -716,6 +740,8 @@ interface CallResult {
     { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
   >;
   isError?: boolean;
+  /** MCP metadata Claude Code keeps on the transcript row and never shows the model. */
+  _meta?: Record<string, JsonValue>;
 }
 
 /** A JSON-RPC reply: a result, or an error object. */
@@ -952,6 +978,10 @@ export async function handleRpc(
 
           if (relayed.isError) {
             result.isError = true;
+          }
+
+          if (relayed.typed && relayed.typed.length > 0) {
+            result["_meta"] = { [TYPED_META]: relayed.typed };
           }
 
           return reply(result);

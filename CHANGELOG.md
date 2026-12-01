@@ -6,14 +6,29 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ## [Unreleased]
 
+### Fixed
+
+- A session rebuilt from its Claude transcript (restored after its dsh session was deleted, or reseeded) now shows the messages you sent while Claude was working, each opening the exchange Claude's answer to it belongs to. On this box a third of a session's prompts went missing that way. dsh's own notices, which reach Claude the same way, stay out. This works for messages sent from this version on; older transcripts do not record which messages were yours.
+
+- Reopening a session from the Restore tab no longer adds a turn the session already has. A slash command sent bare (dsh's session context or model-change note attached to it), a model switch, an image sent alone, and Claude Code's compaction summary each read as new, and the turn was appended a second time with all of Claude's steps in it. A session restored or mirrored from a terminal transcript no longer shows the compaction summary as a message you sent, and the steps after a compaction stay in the turn they belong to.
+
+- Up in an empty composer and Ctrl+R's history bring back every message you sent in a Claude session. A message sent while Claude was working, with or without a pasted image, was skipped, and a prompt with a pasted image came back with the long note about where the image was saved attached to it. Both now read each Claude session's prompts from dsh's own session log, which holds them as typed, in this session's history, the workspace and machine-wide history, and a new session's recall of the workspace's latest session.
+
+## [1.7.2] - 2026-11-30
+
+dsh: runs on 0.2.3-alpha.3; built and tested on 0.2.3-alpha.3.
+
 ### Changed
 
 - The descriptions and errors of the bridge's own tools (`open_session`, `prompt_session`, `wait_session`) say "agent session" and "the harness" instead of naming the harness, so the text the model reads is the same on any harness. Tool names and the `mcp__dsh__` prefix are unchanged.
 - The Node the plugin declares is 24.9, up from 22.15. Nothing changes for anyone running dsh: dsh 0.2.2 and later already need Node 24.9, so the old figure promised a Node the plugin never ran on.
 - The fork's own additions (the `compact` tool, the verbatim tail, `deferTools`, `panel` and `permissionControl`, `resumeAfterRestart`, and the sender on `open_session` and `prompt_session` messages) now pass the same lint rules as the rest of the plugin. Their tests use the typed fakes, and transcript rows are checked before they are read instead of cast. They behave as before.
+- This fork keeps both ways of reading dsh's tool list (`getAll` on 0.2.3, `schemas` before), so it keeps running on dsh 0.2.2 and its `engines.dsh` and dsh peer ranges stay at `>=0.2.2-alpha.2`. Upstream's 1.7.2 asks for 0.2.3-alpha.3 or newer.
 
 ### Fixed
 
+- On dsh 0.2.3-alpha.3 Claude sessions see dsh's tools again (subagents, background jobs, the user's MCP servers and the rest). dsh removed the call the plugin used to list them, so Claude Code reported "listing their tools failed" for the dsh server and every dsh tool was missing from the turn.
+- On dsh 0.2.3-alpha.3 Claude is no longer offered dsh's `apply_patch` beside its own Edit. That dsh turns `apply_patch` on by default, and the plugin hides dsh's file tools only by name, so the new one came through and could run two patches at once.
 - The cost pill's accessible name starts with the figures it shows, so voice control can find it by what is on screen; the breakdown follows, as before.
 - A test file run on its own (`bun src/x.test.ts`) no longer writes into the live state dir under `~/.local/state/dsh-oh-my-claude`. Without `DSH_OMC_STATE_DIR` it gets a temp dir, removed when the run exits; before, only `bun run test` set the variable, so a single-file run could add test sessions and resume lines to the running plugin's files. Thanks to @soffits (#359)
 

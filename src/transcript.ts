@@ -1,6 +1,7 @@
 // Claude Code transcripts (~/.claude/projects/<cwd>/<uuid>.jsonl) → dsh session events, so a
 // session started in the terminal can be opened in dsh with its history and resumed from there.
 // This is an I/O boundary: transcript lines are decoded here and typed shapes leave.
+import { TYPED_META, isTypedSteerUuid } from "./typed-steers.js";
 import { stringOf, isJsonValue } from "./decode.js";
 import { open, readdir, stat } from "node:fs/promises";
 import { readAt } from "./remote-fs.js";
@@ -204,12 +205,19 @@ const commandOf = (text: string): { name: string; args: string } | undefined => 
   return { name, args: /<command-args>([\s\S]*?)<\/command-args>/.exec(text)?.[1] ?? "" };
 };
 
+/** What dsh appends to a prompt it sends, when it is all a bare command's args hold: its runtime
+ *  context, as dsh 0.2.1 wrote it and as a `<system-reminder>` from 0.2.2 on, and its model-change
+ *  note. Measured 2026-11-30 over 100 command rows on this box: 5 bare commands carried the
+ *  reminder and one the model note, every one on the command's own line before this. */
+const DSH_BLOCK =
+  /^(?:Current runtime context\.|<system-reminder>\n(?:The following information describes your current session|Current runtime context: none\.)|\[model changed: )/;
+
 /**
  * A slash command as the person sent it, `/skill what they typed`, from the CLI's markup: the
- * bubble a restored session shows for it. dsh's context block inside the args is kept and set off
- * by a blank line, the shape every other restored prompt has, so the bubble reads like its
- * neighbours and matches dsh's stored text the way `storedHolds` compares. Undefined for text that
- * names no command.
+ * bubble a restored session shows for it. A dsh block that is the whole args (`DSH_BLOCK`) is kept
+ * and set off by a blank line, the shape every other restored prompt has, so the bubble reads like
+ * its neighbours and matches dsh's stored text the way `storedHolds` (`recall-prompts.ts`)
+ * compares. Undefined for text that names no command.
  */
 const commandPrompt = (text: string): string | undefined => {
   const cmd = commandOf(text);
@@ -222,7 +230,7 @@ const commandPrompt = (text: string): string | undefined => {
     return cmd.name;
   }
 
-  if (cmd.args.startsWith("Current runtime context.")) {
+  if (DSH_BLOCK.test(cmd.args)) {
     return `${cmd.name}\n\n${cmd.args}`;
   }
 
@@ -618,6 +626,9 @@ export interface FoldedTurn {
   steps: Array<FoldedStep>;
   /** The prompt was a slash command, rebuilt from the CLI's markup by `commandPrompt`. */
   command?: true;
+  /** Opened by a message a person sent while Claude was working (`typed-steers.ts`). The CLI holds
+   *  no user message for it, so it is not a point the Rewind tab can rewind to. */
+  steer?: true;
 }
 
 export interface FoldedTranscript {
@@ -699,6 +710,59 @@ const deliveredAsPrompt = (text: string): Set<string> => {
   return out;
 };
 
+/** The person's mid-turn messages a transcript row carries a mark for (`typed-steers.ts`): the text of a marked
+ *  `queued_command` attachment's prompt, or the texts a tool result row's `mcpMeta` lists. Empty
+ *  for every other row. */
+export function typedMessagesOf(rec: Rec): Array<string> {
+  const attachment =
+    rec.type === "attachment" && isRec(rec.attachment) ? rec.attachment : undefined;
+
+  if (attachment?.type === "queued_command" && isTypedSteerUuid(stringOf(attachment.source_uuid))) {
+    const prompt = attachment.prompt;
+
+    const text =
+      stringOf(prompt) ??
+      (Array.isArray(prompt)
+        ? prompt
+            .map((b) => (isRec(b) && b.type === "text" ? (stringOf(b.text) ?? "") : ""))
+            .join("")
+        : "");
+
+    return text.trim() === "" ? [] : [text];
+  }
+
+  const meta =
+    rec.type === "user" && isRec(rec.mcpMeta) && isRec(rec.mcpMeta["_meta"])
+      ? rec.mcpMeta["_meta"]
+      : undefined;
+
+  const typed = meta?.[TYPED_META];
+
+  return Array.isArray(typed)
+    ? typed.flatMap((t) => {
+        const text = stringOf(t);
+
+        return text && text.trim() !== "" ? [text] : [];
+      })
+    : [];
+}
+
+/** The uuids of a transcript's user rows: a marked mid-turn message the CLI delivered as a prompt
+ *  of its own has one under its stdin line's uuid. */
+const userRowUuids = (text: string): Set<string> => {
+  const out = new Set<string>();
+
+  for (const line of stripBom(text).split("\n")) {
+    const rec = parseLine(line);
+
+    if (rec?.type === "user" && typeof rec.uuid === "string") {
+      out.add(rec.uuid);
+    }
+  }
+
+  return out;
+};
+
 /** Folds raw transcript lines into turns, dropping injected noise (hook output, reminders, the
  *  stdout of a command the CLI ran itself) and turning a slash command into the prompt a person
  *  sent, but never dropping a message the CLI removed: it keeps such a line and folds it at its own prompt
@@ -706,6 +770,7 @@ const deliveredAsPrompt = (text: string): Set<string> => {
 export function foldTranscript(text: string): FoldedTranscript {
   const turns: Array<FoldedTurn> = [];
   const delivered = deliveredAsPrompt(text);
+  const promptUuids = userRowUuids(text);
   let cur: FoldedTurn | undefined;
   let title: string | undefined;
   let command = "";
@@ -721,6 +786,26 @@ export function foldTranscript(text: string): FoldedTranscript {
     cur = undefined;
   };
 
+  /** Opens the exchange a person's mid-turn messages start: the steps after them answer them.
+   *  Onto a turn with no step yet they are added instead, as their own text block after a blank
+   *  line, since `close` would drop that turn: another such message, or the prompt itself when
+   *  the CLI took the message before Claude's first reply (6 of 439 queued rows on this box,
+   *  2026-12-01). Nothing is lost; the two share one bubble. */
+  const steer = (texts: Array<string>, rec: Rec, id: string) => {
+    const joined = texts.join("\n\n");
+
+    if (cur && cur.steps.length === 0) {
+      cur.content.push({ type: "text", text: `\n\n${joined}` });
+
+      return;
+    }
+
+    close();
+    const at = timeOf(rec, Date.now());
+    createdAt ??= at;
+    cur = { id, time: at, content: [{ type: "text", text: joined }], steps: [], steer: true };
+  };
+
   for (const line of stripBom(text).split("\n")) {
     const rec = parseLine(line);
 
@@ -734,6 +819,19 @@ export function foldTranscript(text: string): FoldedTranscript {
 
     if (rec.type === "summary" && typeof rec.summary === "string") {
       title = rec.summary;
+      continue;
+    }
+
+    // A person's message written to stdin mid-turn, marked when the plugin sent it. One the CLI
+    // later delivered as a prompt of its own has a user row under the same uuid and folds there.
+    if (rec.type === "attachment") {
+      const typed = typedMessagesOf(rec);
+      const source = isRec(rec.attachment) ? rec.attachment.source_uuid : undefined;
+
+      if (typed.length > 0 && !(typeof source === "string" && promptUuids.has(source))) {
+        steer(typed, rec, typeof source === "string" ? source : `s${turns.length}`);
+      }
+
       continue;
     }
 
@@ -801,10 +899,20 @@ export function foldTranscript(text: string): FoldedTranscript {
           });
         }
 
+        // The person's messages that rode on this result, listed in its `mcpMeta`.
+        const typed = typedMessagesOf(rec);
+
+        if (typed.length > 0) {
+          steer(typed, rec, typeof rec.uuid === "string" ? rec.uuid : `s${turns.length}`);
+        }
+
         continue;
       }
 
-      if (rec.isMeta || isSystemPrompt(rec)) {
+      // Claude Code's compaction summary is a user row nobody typed (`isCompactSummary`, about 20k
+      // characters). Read as a prompt, it became a bubble in a restored session and a turn a
+      // reopen appended a second time with the steps that follow it (2026-11-30).
+      if (rec.isMeta || isSystemPrompt(rec) || rec.isCompactSummary === true) {
         continue;
       }
 
@@ -1269,7 +1377,14 @@ export function foreignTurns(text: string, own: string): ForeignTurns {
       stamps.add(e.entrypoint);
       const content = isRec(e.message) ? e.message.content : undefined;
 
-      if (e.type === "user" && isPromptContent(content) && !isSystemPrompt(e)) {
+      // A compaction summary sits inside the turn it interrupted: taken as a prompt, it cut the
+      // batch there, and the fold, which opens no turn on it, then had no turn for the steps after.
+      if (
+        e.type === "user" &&
+        isPromptContent(content) &&
+        !isSystemPrompt(e) &&
+        e.isCompactSummary !== true
+      ) {
         pending = { at: offset, line: lines.length };
         lastPromptAt = offset;
       } else if (e.type === "assistant" && endsTurn(isRec(e.message) ? e.message : undefined)) {

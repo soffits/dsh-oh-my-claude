@@ -67,8 +67,15 @@ const echo = {
   },
 } satisfies ToolSchema & DshTool;
 
+// dsh 0.2.3-alpha.3's registry: `getAll` answers whole definitions and there is no `schemas()`;
+// the bridge reading the old method failed every tools/list, so Claude saw no dsh tool at all.
 const tools: DshToolsRegistry = {
-  schemas: () => [echo, { name: "bash", description: "", parameters: {} }],
+  getAll: () => [
+    echo,
+    { name: "bash", description: "", parameters: {} },
+    // Registered beside `edit` by default since dsh 0.2.3-alpha.3; Claude Code has its own Edit.
+    { name: "apply_patch", description: "", parameters: {} },
+  ],
   get: (name) => (name === echo.name ? echo : undefined),
 };
 
@@ -90,7 +97,26 @@ const list = await handleRpc({ jsonrpc: "2.0", id: 2, method: "tools/list" }, en
 assert.deepEqual(
   rpcToolNames(list),
   ["subagent_local", "bash"],
-  "bash is bridged; only file tools remain hidden",
+  "bash is bridged; file tools, apply_patch among them, stay hidden",
+);
+
+// dsh 0.2.2's registry has `schemas()` and no `getAll`; this fork still runs there, so the bridge
+// has to list the same tools from it.
+const oldList = await handleRpc(
+  { jsonrpc: "2.0", id: 20, method: "tools/list" },
+  {
+    ...env,
+    tools: {
+      schemas: () => [echo, { name: "bash", description: "", parameters: {} }],
+      get: tools.get,
+    },
+  },
+);
+
+assert.deepEqual(
+  rpcToolNames(oldList),
+  ["subagent_local", "bash"],
+  "a registry with only schemas() is bridged the same",
 );
 
 assert.ok(!HIDDEN.has("bash"), "bash is no longer hidden so dsh can register background jobs");
@@ -200,6 +226,33 @@ const relayed = await handleRpc(
 assert.equal(rpcFirstText(relayed), 'relayed subagent_local {"a":1}');
 
 assert.equal(rpcResult(relayed).isError, undefined);
+
+assert.equal(JSON.stringify(relayed).includes("_meta"), false, "no person's messages, no _meta");
+
+// The person's own mid-turn messages ride in `_meta`, which Claude Code keeps on the transcript
+// row and never shows the model; the text Claude reads is unchanged.
+const withTyped = await handleRpc(
+  {
+    jsonrpc: "2.0",
+    id: 9,
+    method: "tools/call",
+    params: { name: "subagent_local", arguments: {} },
+  },
+  {
+    ...env,
+    relay: async () => ({
+      text: "result\n\n<user_messages_during_tool_call>\nhi\n</user_messages_during_tool_call>",
+      typed: ["hi"],
+    }),
+  },
+);
+
+assert.ok(
+  JSON.stringify(withTyped).includes('"_meta":{"dsh-oh-my-claude/typed":["hi"]}'),
+  "the reply lists the person's message in _meta",
+);
+
+assert.match(rpcFirstText(withTyped) ?? "", /^result\n\n<user_messages_during_tool_call>/);
 
 // Claude Code stamps each tools/call with the tool_use block it answers; the relay gets that id so
 // the adapter can mark exactly that block as drawn by dsh, and gets none from a CLI that sends none.
