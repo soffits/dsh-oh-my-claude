@@ -39,6 +39,7 @@ import {
   fakeWorkspace,
   fieldsOf,
   notFaked,
+  parseJson,
   rowsOf,
   rpcFirstText,
   rpcReadOnly,
@@ -1440,3 +1441,110 @@ for (const h of ["k3y-abd", "k3y-ab", "k3y-abcd", "", undefined, ["k3y-abc", "k3
 }
 
 console.log("bridge-key ok");
+
+// A tool dsh switches on mid-session (its `when` turns true once a skill loads) reaches the CLI:
+// the bridge declares tools.listChanged, and the first call after the change is answered as an
+// event stream that carries notifications/tools/list_changed ahead of the result.
+{
+  let switchedOn = false;
+  const late = { name: "office_convert", description: "convert", parameters: {} };
+
+  const switching: DshToolsRegistry = {
+    getAll: () => (switchedOn ? [echo, late] : [echo]),
+    get: (name) => (name === echo.name ? echo : undefined),
+  };
+
+  const live = await registerMcpBridge(fakeHost(true, 43_121, { tools: switching }), {
+    log: () => {},
+    version: "t",
+    keyFile: join(tmp, "mcp.key"),
+    portFile: null,
+  });
+
+  /** POSTs one request as Claude Code does, taking JSON or an event stream. */
+  const rpc = (sessionId: string, body: unknown) =>
+    fetch(`${live.base}${MCP_PATH}/${sessionId}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        [KEY_HEADER]: live.key,
+      },
+      body: JSON.stringify(body),
+    });
+
+  /** The JSON-RPC messages of a reply, one per event when it is a stream. */
+  const messagesOf = async (res: Response): Promise<Array<JsonValue>> => {
+    const text = await res.text();
+
+    return res.headers.get("content-type")?.startsWith("text/event-stream")
+      ? text
+          .split("\n")
+          .filter((line) => line.startsWith("data: "))
+          .map((line) => parseJson(line.slice(6)))
+      : [parseJson(text)];
+  };
+
+  const call = {
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: { name: echo.name, arguments: { prompt: "p" } },
+  };
+
+  const methodOf = (m: JsonValue) => fieldsOf(m, { method: "string?" }).method;
+
+  const [init] = await messagesOf(
+    await rpc("s9", { jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+  );
+
+  assert.deepEqual(
+    rpcWireResult(init).capabilities,
+    { tools: { listChanged: true } },
+    "the bridge says its tool list can change",
+  );
+
+  await rpc("s9", { jsonrpc: "2.0", id: 2, method: "tools/list" });
+
+  const unchanged = await messagesOf(await rpc("s9", call));
+  assert.equal(unchanged.length, 1, "an unchanged list sends the result alone");
+
+  switchedOn = true;
+  const changed = await messagesOf(await rpc("s9", call));
+  assert.deepEqual(changed.map(methodOf), ["notifications/tools/list_changed", undefined]);
+  assert.equal(fieldsOf(changed[1], { id: "number" }).id, 3, "the call's own reply follows");
+
+  const once = await messagesOf(await rpc("s9", call));
+  assert.equal(once.length, 1, "one change is told once");
+
+  // A process that listed before a restart has no fingerprint here: it is told once to list again.
+  const adopted = await messagesOf(await rpc("s10", call));
+  assert.equal(methodOf(adopted[0] ?? null), "notifications/tools/list_changed");
+
+  const relisted = await messagesOf(
+    await rpc("s9", { jsonrpc: "2.0", id: 4, method: "tools/list" }),
+  );
+
+  assert.ok(
+    rowsOf(rpcWireResult(relisted[0]).tools, { name: "string" }).some((t) => t.name === late.name),
+    "the new tool is in the next listing",
+  );
+
+  // A client that takes only JSON gets plain JSON, as before.
+  switchedOn = false;
+
+  const plainOnly = await fetch(`${live.base}${MCP_PATH}/s9`, {
+    method: "POST",
+    headers: { "content-type": "application/json", [KEY_HEADER]: live.key },
+    body: JSON.stringify(call),
+  });
+
+  assert.equal(plainOnly.headers.get("content-type"), "application/json");
+
+  for (const fn of cleanups) {
+    fn();
+  }
+
+  cleanups.length = 0;
+  console.log("tools list_changed ok");
+}

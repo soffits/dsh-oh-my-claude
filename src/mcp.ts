@@ -14,7 +14,7 @@
 import { TYPED_META } from "./typed-steers.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { idOf, isRec } from "./decode.js";
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
@@ -750,7 +750,7 @@ interface CallResult {
 export type JsonRpcResult =
   | {
       protocolVersion: string;
-      capabilities: { tools: Record<string, never> };
+      capabilities: { tools: { listChanged: boolean } };
       serverInfo: { name: string; version: string };
     }
   | Record<string, never>
@@ -811,10 +811,71 @@ const toolUseIdOf = (msg: JsonRpcRequest): string | undefined => {
     : undefined;
 };
 
+/** The tools a tools/list answers `env.agent` with right now: dsh's, then the bridge's own the
+ *  host provided. */
+export function listedTools({
+  tools,
+  agent,
+  open,
+  prompt,
+  wait,
+  hidden = HIDDEN,
+  alwaysLoad = false,
+  deferTools = [],
+}: RpcEnv): Array<ListedTool> {
+  const own = new Map<ToolSchema, boolean>([
+    [OPEN_SESSION, open !== undefined],
+    [PROMPT_SESSION, prompt !== undefined],
+    [WAIT_SESSION, wait !== undefined],
+  ]);
+
+  return (
+    bridgedSchemas(tools, agent, hidden)
+      // readOnlyHint is what Claude Code keys concurrency on: without it every MCP call runs
+      // one after another, so parallel subagents would serialize. dsh's own permission
+      // presets still govern what a child may do.
+      .map((t) => {
+        const listed: ListedTool = {
+          name: t.name,
+          description: t.description,
+          inputSchema: t.parameters,
+          // A dsh file writer served because its Claude Code twin is left out (`builtinTools`)
+          // changes files: run in parallel with other calls, two writes could race.
+          annotations: { readOnlyHint: !FILE_WRITERS.has(t.name) },
+        };
+
+        // Claude Code defers every MCP tool behind ToolSearch, however few there are (2.1.323
+        // with five), so a model would start with no dsh tool in view. This key, which the
+        // CLI reads per tool, keeps one loaded; a tool dsh defers itself stays deferred.
+        // `_meta` is MCP's own name for the field.
+        if (alwaysLoad && t.deferLoading !== true && !deferredByPatterns(t.name, deferTools)) {
+          listed["_meta"] = { [ALWAYS_LOAD]: true };
+        }
+
+        return listed;
+      })
+      .concat(
+        OWN_TOOLS.flatMap((t) =>
+          !own.get(t)
+            ? []
+            : [
+                {
+                  name: t.name,
+                  description: t.description,
+                  inputSchema: t.parameters,
+                  // prompt_session changes another session, so the CLI runs it on its own: batched
+                  // beside a wait_session, the wait could otherwise read the session before it lands.
+                  annotations: { readOnlyHint: t !== PROMPT_SESSION },
+                },
+              ],
+        ),
+      )
+  );
+}
+
 /** One JSON-RPC request against the tools visible to `agent`. Returns null for notifications. */
-export async function handleRpc(
-  msg: JsonRpcRequest,
-  {
+export async function handleRpc(msg: JsonRpcRequest, env: RpcEnv): Promise<JsonRpcReply | null> {
+  const {
     tools,
     agent,
     signal,
@@ -825,11 +886,9 @@ export async function handleRpc(
     relay,
     mode,
     hidden = HIDDEN,
-    alwaysLoad = false,
-    deferTools = [],
     log,
-  }: RpcEnv,
-): Promise<JsonRpcReply | null> {
+  } = env;
+
   // The bridge's own tools the host provided, by name; dsh never sees these.
   const own = new Map<string, (args: Record<string, JsonValue>) => Promise<string>>();
 
@@ -866,54 +925,15 @@ export async function handleRpc(
     case "initialize":
       return reply({
         protocolVersion: str(msg.params?.protocolVersion) ?? PROTOCOL,
-        capabilities: { tools: {} },
+        // The tools a session sees change while it runs (a skill load switches some on), so the
+        // bridge tells the CLI to list again (`listedAs` in `registerMcpBridge`).
+        capabilities: { tools: { listChanged: true } },
         serverInfo: { name: "dsh", version },
       });
     case "ping":
       return reply({});
     case "tools/list":
-      return reply({
-        tools: bridgedSchemas(tools, agent, hidden)
-          // readOnlyHint is what Claude Code keys concurrency on: without it every MCP call runs
-          // one after another, so parallel subagents would serialize. dsh's own permission
-          // presets still govern what a child may do.
-          .map((t) => {
-            const listed: ListedTool = {
-              name: t.name,
-              description: t.description,
-              inputSchema: t.parameters,
-              // A dsh file writer served because its Claude Code twin is left out (`builtinTools`)
-              // changes files: run in parallel with other calls, two writes could race.
-              annotations: { readOnlyHint: !FILE_WRITERS.has(t.name) },
-            };
-
-            // Claude Code defers every MCP tool behind ToolSearch, however few there are (2.1.323
-            // with five), so a model would start with no dsh tool in view. This key, which the
-            // CLI reads per tool, keeps one loaded; a tool dsh defers itself stays deferred.
-            // `_meta` is MCP's own name for the field.
-            if (alwaysLoad && t.deferLoading !== true && !deferredByPatterns(t.name, deferTools)) {
-              listed["_meta"] = { [ALWAYS_LOAD]: true };
-            }
-
-            return listed;
-          })
-          .concat(
-            OWN_TOOLS.flatMap((t) =>
-              !own.has(t.name)
-                ? []
-                : [
-                    {
-                      name: t.name,
-                      description: t.description,
-                      inputSchema: t.parameters,
-                      // prompt_session changes another session, so the CLI runs it on its own: batched
-                      // beside a wait_session, the wait could otherwise read the session before it lands.
-                      annotations: { readOnlyHint: t !== PROMPT_SESSION },
-                    },
-                  ],
-            ),
-          ),
-      });
+      return reply({ tools: listedTools(env) });
     case "tools/call": {
       const name = str(msg.params?.name) ?? "";
       const rawArgs = msg.params?.arguments;
@@ -1016,6 +1036,23 @@ const send = (res: ServerResponse, status: number, value?: unknown) => {
   res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
   res.end(value === undefined ? "" : JSON.stringify(value));
 };
+
+/** Write JSON-RPC messages as one Streamable HTTP event stream: how a server sends notifications
+ *  ahead of the reply to the request that caused them. */
+const sendEvents = (res: ServerResponse, messages: ReadonlyArray<unknown>) => {
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+  res.end(messages.map((m) => `event: message\ndata: ${JSON.stringify(m)}\n\n`).join(""));
+};
+
+/** Whether the client takes an event stream in reply to a POST, as Streamable HTTP clients must. */
+const takesEvents = (req: IncomingMessage): boolean =>
+  (req.headers.accept ?? "").includes("text/event-stream");
+
+const LIST_CHANGED = { jsonrpc: "2.0", method: "notifications/tools/list_changed" } as const;
+
+/** A short stand-in for a tool list, to tell whether it changed since the client last listed. */
+const fingerprint = (listed: ReadonlyArray<ListedTool>): string =>
+  createHash("sha256").update(JSON.stringify(listed)).digest("base64url");
 
 /** The bridge key outlives a plugin hot reload: running Claude processes were spawned with it. */
 const KEY_REGISTRY = Symbol.for("dsh-oh-my-claude.mcpKey");
@@ -1318,6 +1355,10 @@ export function registerMcpBridge(
           const gaveUp = new Set<string>();
           // Requests being answered or held, by session, for `openCalls`.
           const open = new Map<string, number>();
+          // The tool list each session's CLI last saw, as a fingerprint. dsh changes what an agent
+          // sees without an event (a tool's `when` turns true once a skill loads), and only tool
+          // calls change it mid-turn, so the list is compared after each call.
+          const listedAs = new Map<string, string>();
           host.on?.(
             "agent/created",
             (payload) => {
@@ -1423,7 +1464,7 @@ export function registerMcpBridge(
                 return send(res, 404, { error: `no live agent for session ${sessionId}` });
               }
 
-              const out = await handleRpc(msg, {
+              const env: RpcEnv = {
                 tools,
                 agent,
                 signal: controller.signal,
@@ -1440,9 +1481,44 @@ export function registerMcpBridge(
                 alwaysLoad: dshLoading?.(sessionId) === true,
                 deferTools: deferTools?.(sessionId),
                 log,
-              });
+              };
 
-              return out === null ? send(res, 202) : send(res, 200, out);
+              const out = await handleRpc(msg, env);
+
+              if (out === null) {
+                return send(res, 202);
+              }
+
+              // A listing dsh refuses has answered the request already; it only skips the check.
+              const now = () => {
+                try {
+                  return fingerprint(listedTools(env));
+                } catch {
+                  return undefined;
+                }
+              };
+
+              if (msg.method === "tools/list") {
+                const seen = now();
+
+                if (seen === undefined) {
+                  listedAs.delete(sessionId);
+                } else {
+                  listedAs.set(sessionId, seen);
+                }
+              } else if (msg.method === "tools/call" && takesEvents(req)) {
+                // A process with no fingerprint here listed before a restart: told once, it lists
+                // again and catches whatever changed meanwhile.
+                const current = now();
+
+                if (current !== undefined && listedAs.get(sessionId) !== current) {
+                  listedAs.set(sessionId, current);
+
+                  return sendEvents(res, [LIST_CHANGED, out]);
+                }
+              }
+
+              return send(res, 200, out);
             } catch (error) {
               log("warn", `mcp bridge: ${errorText(error)}`);
 
