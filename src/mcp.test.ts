@@ -719,7 +719,7 @@ console.log("mcp ok");
   );
   assert.match(
     JSON.stringify(idle),
-    /run_code needs a live dsh turn/,
+    /run_code needs a live agent turn/,
     "the failure says why, not unknown tool",
   );
 
@@ -1313,15 +1313,15 @@ console.log("mcp ok");
   calls.length = 0;
   await assert.rejects(
     send({ provider: "openai-codex", model: "gpt-z" }),
-    /^Error: openai-codex\/gpt-z is not a model dsh offers; nothing was sent$/,
+    /^Error: openai-codex\/gpt-z is not a model the harness offers; nothing was sent$/,
   );
   await assert.rejects(
     send({ provider: "nobody", model: "gpt-a" }),
-    /nobody\/gpt-a is not a model dsh offers/,
+    /nobody\/gpt-a is not a model the harness offers/,
   );
   await assert.rejects(
     send({ model: "claude-opus-5-5" }),
-    /openai-codex\/claude-opus-5-5 is not a model dsh offers; name its provider if it is another provider's model; nothing was sent$/,
+    /openai-codex\/claude-opus-5-5 is not a model the harness offers; name its provider if it is another provider's model; nothing was sent$/,
     "a model alone is looked up under the session's provider, and the refusal says so",
   );
   await assert.rejects(
