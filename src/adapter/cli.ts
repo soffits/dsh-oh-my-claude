@@ -7,7 +7,13 @@ import { execFile } from "node:child_process";
 import type { GenerateOptions } from "@deepseek-ai/dsh-llm";
 import type { JsonValue, ToolSchema } from "../dsh.js";
 import { KEY_ENV, KEY_HEADER } from "../mcp-config.js";
-import { PEOPLE_INSTRUCTIONS } from "../compact-retain.js";
+import { summaryInstructions } from "../compact-retain.js";
+import {
+  KEEP_FILE_SUFFIX,
+  KEEP_INSTRUCTIONS_HEAD,
+  KEEP_NOTE_HEAD,
+  KEEP_NOTE_TAIL,
+} from "../self-compact.js";
 import { AUTOCOMPACT_PCT_ENV } from "./cli-compaction.js";
 import { ISOLATED_ENV, ISOLATED_SETTINGS } from "./isolate.js";
 import type { stopHookSettings } from "../test-gate.js";
@@ -393,19 +399,51 @@ export function dshToolsGuidance(
   return out.join(" ");
 }
 
+/** Sets `k` to the keep file of the session a hook runs in (`keepFileOf`): its transcript's path,
+ *  read off the hook's JSON input on stdin, with the suffix the plugin writes it under. */
+const KEEP_FILE_SH =
+  'k=$(sed -n \'s/.*"transcript_path" *: *"\\([^"]*\\)".*/\\1/p\' | head -n 1); k="${k%.jsonl}' +
+  KEEP_FILE_SUFFIX +
+  '"';
+
 /**
- * The people section for Claude Code's own compaction. The plugin's `/compact` passes it as the
- * command's argument, but the CLI also compacts by itself mid-turn when the context fills, and that
- * summary got none of it: it came back in English with the people's words only as quotes, and
- * replies to someone writing another language drifted into English after it. A PreCompact hook's
- * output is what the CLI adds to the instructions of an automatic compaction, so this hook prints
- * the same text for the `auto` trigger (the manual one already carries it).
+ * Hooks that carry the plugin's part into Claude Code's own compactions, the ones no `/compact`
+ * argument reaches: the CLI compacts by itself mid-turn when the context fills.
+ *
+ * `PreCompact` for the `auto` trigger prints the people and work sections every summary gets
+ * (without them the summary came back in English with the people's words only as quotes, and
+ * replies to someone writing another language drifted into English after it), then the text the
+ * model stored with the `compact` tool, if any: Claude Code adds a PreCompact hook's output to the
+ * summary's instructions. `SessionStart` for `compact` puts that text back word for word after the
+ * summary and removes it, since it has been delivered; its output is added to the context the
+ * compaction leaves. `$(cat)` drops the newline the file is written with. The plugin's own `/compact` passes all of this as its argument and puts the
+ * text back itself, so it removes the file first.
  */
-export const AUTO_COMPACT_HOOKS = {
+export const COMPACT_HOOKS = {
   PreCompact: [
     {
       matcher: "auto",
-      hooks: [{ type: "command", command: `printf '%s' ${shq(PEOPLE_INSTRUCTIONS)}` }],
+      hooks: [
+        {
+          type: "command",
+          command:
+            `printf '%s' ${shq(summaryInstructions())}; ${KEEP_FILE_SH}; ` +
+            `if [ -s "$k" ]; then printf ' %s %s' ${shq(KEEP_INSTRUCTIONS_HEAD)} "$(cat "$k")"; fi; exit 0`,
+        },
+      ],
+    },
+  ],
+  SessionStart: [
+    {
+      matcher: "compact",
+      hooks: [
+        {
+          type: "command",
+          command:
+            `${KEEP_FILE_SH}; if [ -s "$k" ]; then printf '%s%s%s' ${shq(KEEP_NOTE_HEAD)} "$(cat "$k")" ` +
+            `${shq(KEEP_NOTE_TAIL)}; rm -f "$k"; fi; exit 0`,
+        },
+      ],
     },
   ],
 } satisfies JsonValue;
@@ -505,11 +543,11 @@ export function buildArgs({
     settings.fastMode = true;
   }
 
-  // The auto-compact hook and the test gate's Stop hook share --settings' `hooks`. A hook passed
+  // The compaction hooks and the test gate's Stop hook share --settings' `hooks`. A hook passed
   // here fires under `isolate` too: --settings is a source of its own, which
   // `--setting-sources ""` leaves on (probed on 2.1.332).
   if (!purpose) {
-    settings.hooks = testGate ? { ...AUTO_COMPACT_HOOKS, ...testGate } : AUTO_COMPACT_HOOKS;
+    settings.hooks = testGate ? { ...COMPACT_HOOKS, ...testGate } : COMPACT_HOOKS;
   }
 
   // In the settings' `env`, which the CLI copies into its own environment at start, so it reaches

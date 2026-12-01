@@ -581,6 +581,9 @@ export interface TurnProgress {
    *  row names it while it runs: the chat line sits inside a folded Think row, which hides what
    *  the long silence is (owner, 2026-10-29). */
   compacting?: boolean;
+  /** The prompt of the model call that just reported its usage, in tokens: the context as it
+   *  stands. Never for a nested agent's calls, which run in a context of their own. */
+  context?: number;
   /** The line's mode changed; see LiveMode. Reported on the frame that changes it: the CLI's own
    *  `status:"requesting"` system frame, a block start, a tool block's stop and message_stop. Never
    *  for a nested agent's frames: the CLI's main line holds `tool-use` through a Task. */
@@ -2105,6 +2108,7 @@ export class Translator {
               this.stepUsage.input_tokens = countOf(u.input_tokens);
               this.stepUsage.cache_read_input_tokens = countOf(u.cache_read_input_tokens);
               this.stepUsage.cache_creation_input_tokens = countOf(u.cache_creation_input_tokens);
+              this.onProgress?.({ context: prompt });
             }
 
             // Passed straight to `countOf`, which yields 0 for anything that is not a positive

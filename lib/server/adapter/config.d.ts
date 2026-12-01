@@ -66,7 +66,11 @@ export type Config = {
     redactSecrets: boolean;
     persistTodos: boolean;
     cliCompaction: boolean;
-    compactNotice: number;
+    compactNotices: Array<number>;
+    compactTailShort: number;
+    compactTailNormal: number;
+    compactTailFull: number;
+    compactTailCap: number;
     debug: boolean;
     approvals: boolean;
     processIdleMs: number;
@@ -138,7 +142,11 @@ export declare const Config: z<Schemastery.ObjectS<{
     redactSecrets: z<boolean, boolean>;
     persistTodos: z<boolean, boolean>;
     cliCompaction: z<boolean, boolean>;
-    compactNotice: z<number, number>;
+    compactNotices: z<number[], number[]>;
+    compactTailShort: z<number, number>;
+    compactTailNormal: z<number, number>;
+    compactTailFull: z<number, number>;
+    compactTailCap: z<number, number>;
     refusalAsFailure: z<boolean, boolean>;
     continueAfterLimit: z<boolean, boolean>;
     debug: z<boolean, boolean>;
@@ -198,7 +206,11 @@ export declare const Config: z<Schemastery.ObjectS<{
     redactSecrets: z<boolean, boolean>;
     persistTodos: z<boolean, boolean>;
     cliCompaction: z<boolean, boolean>;
-    compactNotice: z<number, number>;
+    compactNotices: z<number[], number[]>;
+    compactTailShort: z<number, number>;
+    compactTailNormal: z<number, number>;
+    compactTailFull: z<number, number>;
+    compactTailCap: z<number, number>;
     refusalAsFailure: z<boolean, boolean>;
     continueAfterLimit: z<boolean, boolean>;
     debug: z<boolean, boolean>;

@@ -403,10 +403,21 @@ export const PEOPLE_INSTRUCTIONS =
   "that language. Write the rest of the summary in the language of the newest of those " +
   "messages, keeping names, paths, commands and code as they are.";
 
-/** The whole `/compact` argument: the people section, then each further note there is, in order
- *  (the verbatim-tail note, what the model asked to keep). */
+/**
+ * What every summary keeps of the work itself. Claude Code's own instructions ask for a general
+ * account; a compaction no one prepared (the automatic one, or one without a `keep`) otherwise
+ * drops the reasons behind decisions, the approaches that already failed, and the line between
+ * what was done and what was only proposed.
+ */
+export const WORK_INSTRUCTIONS =
+  "In the summary keep decisions with their reasons, exact numbers, names, ids and paths, " +
+  "approaches that failed and why, and work still pending or running; mark what was done apart " +
+  "from what was only proposed.";
+
+/** The whole `/compact` argument: the people section and the work section, then each further
+ *  note there is, in order (the verbatim-tail note, what the model asked to keep). */
 export const summaryInstructions = (...notes: Array<string | undefined>): string =>
-  [PEOPLE_INSTRUCTIONS, ...notes].filter(Boolean).join(" ");
+  [PEOPLE_INSTRUCTIONS, WORK_INSTRUCTIONS, ...notes].filter(Boolean).join(" ");
 
 /** The boundary row as the CLI wrote it; only the metadata is touched. */
 

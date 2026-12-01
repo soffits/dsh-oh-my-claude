@@ -6,6 +6,18 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ## [Unreleased]
 
+### Changed
+
+- The `compact` tool says when not to use it (before the context notice there is little to free, and a compaction does not reset tone or reply language), asks for a closed point and for the call to be the last of the turn, and says that being near the limit is no reason to hurry or wrap up. Its answer adds how far automatic compaction is in tokens and about how much the compaction frees. The `keep` description is a hand-off checklist that also asks for what failed and what is done as opposed to only proposed, and the put-back note says the full transcript is still on disk.
+- A compaction the model asks for keeps a verbatim tail of its own choosing: `tail` is `short` (30k tokens), `normal` (70k, the default) or `full` (160k), each at most 35% of the window (`compactTailShort`, `compactTailNormal`, `compactTailFull`, `compactTailCap`). Automatic compaction keeps dsh's `retainTokens` or `retainRatio` as before.
+- The context notice has two levels, `compactNotices` (default `[0.8, 0.9]` of the way to automatic compaction), replacing `compactNotice`. A level is heard when the context crosses it between two turn ends, so it is heard again after a compaction brought the context back under it, and a restart no longer decides whether it is heard. The second level asks for the compaction within the next turn.
+- Every summary, automatic ones included, is asked to keep decisions with their reasons, exact names and numbers, failed approaches and pending work, and to mark what was done apart from what was only proposed.
+
+### Added
+
+- Subagents and team members can call `compact`: they cannot choose the moment, so the text is stored, goes into the instructions of the automatic compaction that may come during the task, and is put back word for word after it, through a `PreCompact` and a `SessionStart` hook that read it from a file beside the transcript. A subagent hears the first notice level in the middle of its task. The same hooks carry a top-level session's `keep` through an automatic compaction that comes before the one it asked for.
+- resume.log gets one `compaction <session>: record {...}` line per compaction: what set it off (`model`, `backstop`, `worker-auto`, `typed`), the context when the model asked and when the CLI compacted, the last notice level and the turns since it, the kept text's and the summary's size, the verbatim tail, how long it took, and the context the next model call reported.
+
 ### Fixed
 
 - A dsh tool that turns on while a Claude session runs (a skill that switches tools on when it loads, such as `office` with `office_render` and `office_convert`) now reaches Claude at its next step. The bridge answered the tool list once per Claude process and never said it could change, so the new tools stayed missing from the turn and from ToolSearch. It now declares `tools.listChanged`, and the first tool call after the list changes carries `notifications/tools/list_changed` ahead of its result, so Claude Code lists again.
