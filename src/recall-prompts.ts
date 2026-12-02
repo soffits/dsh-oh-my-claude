@@ -13,8 +13,9 @@
 import { isRec, numberValue, stringOf } from "./decode.js";
 import { asSessionId } from "./dsh.js";
 import type { SessionId } from "./dsh.js";
-import { CLI_ECHO, assistantMessageText, typedPrompt } from "./transcript.js";
-import type { FoldedTurn } from "./transcript.js";
+import { CLI_ECHO, assistantMessageText, storedHolds, spaced, typedPrompt } from "./transcript.js";
+import { StampedLru, stringBytes } from "./prompt-fold-cache.js";
+import type { PromptTurn } from "./prompt-fold-cache.js";
 
 /** The part of dsh's `SessionPersistence` a read-only look at one log needs; the real service fits
  *  it, and a test fakes it without a cast. */
@@ -26,6 +27,9 @@ export interface LogReader {
     read(offset: number): Promise<{ events: ReadonlyArray<unknown> }>;
     close(): Promise<void>;
   }>;
+  /** dsh's `SessionPersistence.stat`: its `revision` is equal only while the log is unchanged. A
+   *  reader without it (a test fake) has every log read again. */
+  stat?(id: SessionId): Promise<{ revision: string } | undefined>;
 }
 
 /** One prompt as typed, with the time dsh logged it. */
@@ -87,7 +91,7 @@ export function storedCallIds(events: ReadonlyArray<unknown>): Set<string> {
 /** Whether any tool call of a folded transcript turn is one `storedCallIds` found in the log. */
 export const holdsAnyCall = (
   calls: ReadonlySet<string>,
-  turn: Pick<FoldedTurn, "steps">,
+  turn: Pick<PromptTurn, "steps">,
 ): boolean => turn.steps.some((step) => step.calls.some((c) => calls.has(c.id)));
 
 /** Reads one log's events, oldest first, into `LogContents`, prompts newest first. */
@@ -137,10 +141,57 @@ function readLog(events: ReadonlyArray<unknown>): LogContents {
 
 /** A folded transcript turn as a prompt: its text as typed (dsh's runtime block and the plugin's
  *  echoes cut by `typedPrompt`, the image notes and `[image]` lines by `withoutImageNotes`). */
-export const turnPrompt = (t: Pick<FoldedTurn, "time" | "content">): TypedPrompt => ({
+export const turnPrompt = (t: Pick<PromptTurn, "time" | "content">): TypedPrompt => ({
   time: t.time,
   text: withoutImageNotes(typedPrompt(t.content.map((c) => c.text).join("\n"))),
 });
+
+// 300 logs and 16 MB. `texts` holds every user message's text under any source, skill bodies
+// included, so a log costs more here than its prompts alone.
+const logs = new StampedLru<LogContents>(300, 16 * 1024 * 1024);
+
+/** Estimated bytes of one read log, for `StampedLru`. */
+const logBytes = (log: LogContents): number =>
+  stringBytes(log.prompts.map((p) => p.text)) +
+  stringBytes(log.ids) +
+  stringBytes(log.texts) +
+  stringBytes(log.calls);
+
+/** Drops every cached log read; for tests. */
+export const clearLogCache = (): void => logs.clear();
+
+/**
+ * Reads one session's log into `LogContents`, from the cache when `store.stat` answers the
+ * revision it was read at. Without a revision the log is read and nothing is kept. Throws what
+ * `open` or `read` throws.
+ */
+async function readSessionLog(store: LogReader, id: SessionId): Promise<LogContents> {
+  const revision = await store
+    .stat?.(id)
+    .then((snap) => snap?.revision)
+    .catch(() => undefined);
+
+  const hit = revision === undefined ? undefined : logs.get(id, revision);
+
+  if (hit !== undefined) {
+    return hit;
+  }
+
+  const handle = await store.open(id, "read");
+  let log: LogContents;
+
+  try {
+    log = readLog((await handle.read(0)).events);
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+
+  if (revision !== undefined) {
+    logs.set(id, revision, log, logBytes(log));
+  }
+
+  return log;
+}
 
 /**
  * The prompts of one dsh session, newest first: its log's (see `promptsOfEvents`), plus each of
@@ -154,24 +205,14 @@ export const turnPrompt = (t: Pick<FoldedTurn, "time" | "content">): TypedPrompt
 export async function sessionPrompts(
   store: LogReader,
   sessionId: string,
-  turns: ReadonlyArray<FoldedTurn> = [],
+  turns: ReadonlyArray<PromptTurn> = [],
 ): Promise<Array<TypedPrompt>> {
-  let handle: Awaited<ReturnType<LogReader["open"]>>;
-
-  try {
-    handle = await store.open(asSessionId(sessionId), "read");
-  } catch {
-    return [];
-  }
-
   let log: LogContents;
 
   try {
-    log = readLog((await handle.read(0)).events);
+    log = await readSessionLog(store, asSessionId(sessionId));
   } catch {
     return [];
-  } finally {
-    await handle.close().catch(() => undefined);
   }
 
   if (log.prompts.length === 0) {
@@ -210,40 +251,3 @@ export const withoutImageNotes = (text: string): string =>
   withoutImageNote(text)
     .replaceAll(/^\[image\]$\n?/gm, "")
     .trim();
-
-/** A prompt's text with each run of spaces and tabs as one space and no space at either end of a
- *  line, so the same words compare equal however the CLI and dsh each spaced them. */
-export const spaced = (text: string): string =>
-  text
-    .replaceAll(/[ \t]+/g, " ")
-    .replaceAll(/ ?\n ?/g, "\n")
-    .trim();
-
-/** Whether a transcript prompt is one the stored log already holds: the stored text, alone or
- *  followed by a line break. The adapter sends a typed prompt to the CLI with more after it that
- *  dsh does not store: its context blocks after a blank line (the runtime snapshot, instructions,
- *  the skill catalog; measured 2026-09-23: 542 characters against 150 for the same prompt), and an
- *  attached file's handle on the very next line. Spacing is not compared: dsh stores what was typed,
- *  trailing space and all, and the CLI trims a slash command's args. Measured 2026-10-07 over 551
- *  stored logs with the exact comparison this replaces: 84 of 139 slash-command prompts and every
- *  prompt with an attachment read as missing, and would have been appended a second time. A short
- *  stored text can shadow a later prompt that begins with it and a line break; that reads as stored,
- *  the safe side. Narrowing it to a blank line or a file handle was tried and put back the same day:
- *  an attached image (`[image]`) and a subagent's finish notice also follow on the next line, and
- *  twelve stored prompts in those 551 logs read as missing again.
- *  @param texts stored user texts, each already through `spaced` */
-export const storedHolds = (texts: ReadonlySet<string>, prompt: string): boolean => {
-  const p = spaced(prompt);
-
-  if (texts.has(p)) {
-    return true;
-  }
-
-  for (const t of texts) {
-    if (t !== "" && p.startsWith(t + "\n")) {
-      return true;
-    }
-  }
-
-  return false;
-};

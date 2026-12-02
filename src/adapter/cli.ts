@@ -477,7 +477,7 @@ export function buildArgs({
   dshSystem,
   compactPct,
   testGate,
-}: Pick<GenerateOptions, "reasoningEffort" | "system" | "purpose"> & {
+}: Pick<GenerateOptions<string>, "reasoningEffort" | "system" | "purpose"> & {
   /** dsh's own system prompt (`dshSystemPrompt`), passed only under `systemPrompt: dsh`. It
    *  replaces Claude Code's prompt rather than following it. */
   dshSystem?: string | undefined;
@@ -690,6 +690,8 @@ export function buildInput(
   uuid?: string,
   /** Send it as written (`verbatimPrompts`); never for a line that is a command for the CLI. */
   composed = false,
+  /** Text the person did not type; the line goes out `isSynthetic` (see `userTurnLine`). */
+  synthetic = false,
 ): string {
   const content: Array<{
     type: string;
@@ -708,7 +710,7 @@ export function buildInput(
     });
   }
 
-  return userTurnLine(content, uuid, composed);
+  return userTurnLine(content, uuid, composed, synthetic);
 }
 
 // ---------------------------------------------------------------------------

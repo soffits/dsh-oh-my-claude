@@ -1,5 +1,6 @@
 // The turn record, the ultracode state, the result and login parses, the notice texts and the live-turn shape.
 // Declarations here came out of src/adapter.ts unchanged, each with the comment above it.
+import type { ForkPoint } from "../transcript.js";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { boundContextSummary } from "@deepseek-ai/dsh-llm";
@@ -32,6 +33,7 @@ import {
   attachmentsOf,
   CLI_COPIES,
   contextSourceOf,
+  isBlocks,
   promptTextOf,
   steerKey,
   textOf,
@@ -294,22 +296,23 @@ export const isOwnSource = (source: { kind?: string; plugin?: string } | undefin
   source?.kind === OWN_SOURCE_KIND ||
   (source?.kind === "plugin" && source.plugin === "dsh-oh-my-claude");
 
-/** The source a wake notice carries: user only when a restart notice must rearm an active goal.
- *  `logVersion` is the session log's `header.version`; from 4 up the notice carries the
- *  producer-owned kind, since the v3 wrapper fails the turn it is appended to (seen 2026-09-23 on
- *  dsh 0.1.7-alpha.2: the restart notice itself was the turn that died). */
-export function noticeSource(text: string, goalActive: boolean, logVersion = 3) {
+/** The source a wake notice carries: user only when a restart notice must rearm an active goal,
+ *  otherwise the producer-owned kind. Never the v3 `{ kind: "plugin", plugin }` wrapper: dsh 0.2.3
+ *  migrates every log to format v4 or later on open, and v4 refuses that wrapper
+ *  (dsh-session-format-v3-to-v4), failing the turn the notice is appended to. */
+export function noticeSource(
+  text: string,
+  goalActive: boolean,
+):
+  | { readonly kind: "user" }
+  | { readonly kind: typeof OWN_SOURCE_KIND; readonly form: "notice"; readonly summary: string } {
   const restart = text === RESTART_TEXT || text === RECONNECT_TEXT || text === LIMIT_TEXT;
 
   if (restart && goalActive) {
     return { kind: "user" } as const;
   }
 
-  const rest = { form: "notice", summary: boundContextSummary(text) } as const;
-
-  return logVersion >= 4
-    ? ({ kind: OWN_SOURCE_KIND, ...rest } as const)
-    : ({ kind: "plugin", plugin: "dsh-oh-my-claude", ...rest } as const);
+  return { kind: OWN_SOURCE_KIND, form: "notice", summary: boundContextSummary(text) } as const;
 }
 
 /** After an interrupt, kill a process that did not finish in time: only when no keeper owns it. */
@@ -383,7 +386,7 @@ export function toolResultFor(
     if (m.role === "tool" && m.toolCallId === id) {
       const result: RelayResult = { text: textOf(m.content), isError: m.isError === true };
 
-      const refs = Array.isArray(m.content)
+      const refs = isBlocks(m.content)
         ? m.content.flatMap((b) =>
             b.type === "image" && isImageRef(b.attachment) ? [b.attachment] : [],
           )
@@ -578,7 +581,7 @@ const AGENT_MESSAGE_KIND = "agent-message";
  * session, the same notice relayed through its parent (`wakeThroughParent`). The block beside it
  * that names the finished tasks leaves it a wake. */
 const isWake = (m: LooseMessage) => {
-  if (m.role !== "user" || !Array.isArray(m.content)) {
+  if (m.role !== "user" || !isBlocks(m.content)) {
     return false;
   }
 
@@ -781,6 +784,40 @@ export function nativeToolRows(
   return { rows: wanted && fits, refused: wanted && !fits };
 }
 
+/** How many of the kept history's newest Claude Code tool calls a fork offers as cut anchors. */
+const FORK_ANCHORS = 20;
+
+/** The text of each user message, from every source: what a fork matches the transcript's prompt
+ *  rows against (a dsh notice the CLI took as a prompt has a row too). */
+const userTexts = (messages: Array<LooseMessage>): Array<string> =>
+  messages.flatMap((m) => (m.role === "user" ? [textOf(m.content)] : []));
+
+/** Where a fork's Claude copy is cut, from the fork's history (`forkTranscriptText`): the kept
+ *  part is everything up to the last assistant message. `anchors` are its newest Claude Code tool
+ *  calls (`toolu_` ids; dsh's own tools are logged under dsh's ids, which the transcript never
+ *  holds), each with the texts of the user messages that follow it there; `keep`, every prompt
+ *  kept, is the fallback for a history with none. */
+export function forkPoint(messages: Array<LooseMessage> | undefined): ForkPoint {
+  const list = messages ?? [];
+  const kept = list.slice(0, list.length - afterLastAssistant(list).length);
+  const anchors: Array<{ toolUseId: string; after: Array<string> }> = [];
+
+  for (let i = kept.length - 1; i >= 0 && anchors.length < FORK_ANCHORS; i--) {
+    const m = kept[i];
+    const content = m?.role === "assistant" && isBlocks(m.content) ? m.content : [];
+
+    for (const b of content.toReversed()) {
+      const id = b.type === "tool-call" ? stringOf(b.id) : undefined;
+
+      if (id?.startsWith("toolu_") && anchors.length < FORK_ANCHORS) {
+        anchors.push({ toolUseId: id, after: userTexts(kept.slice(i + 1)) });
+      }
+    }
+  }
+
+  return { keep: userPromptCount(kept), anchors };
+}
+
 /** Count the human prompts dsh has in a transcript (context injections and tool results excluded). */
 export function userPromptCount(messages: Array<LooseMessage> | undefined): number {
   return (messages ?? []).filter((m) => m.role === "user" && m.source?.kind === "user").length;
@@ -870,6 +907,8 @@ export interface LiveTurn {
   relay?: { name: string; at: number };
   /** When the CLI's compaction started; unset once the boundary or a failure lands. */
   compactingAt?: number;
+  /** When the spawn began waiting for free memory (memory-gate.ts); unset once it is admitted. */
+  memoryWaitAt?: number;
   /** The CLI's spinner mode for this turn; absent until the first frame names one, which the reply
    *  reads as `requesting` (the CLI's own state between the request and the first block). */
   mode?: LiveMode;
