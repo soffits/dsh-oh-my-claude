@@ -6,6 +6,15 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ## [Unreleased]
 
+### Added
+
+- Subagents and team members can call `compact`: they cannot choose the moment, so the text is stored, goes into the instructions of the automatic compaction that may come during the task, and is put back word for word after it, through a `PreCompact` and a `SessionStart` hook that read it from a file beside the transcript. A subagent hears the first notice level in the middle of its task. The same hooks carry a top-level session's `keep` through an automatic compaction that comes before the one it asked for.
+- resume.log gets one `compaction <session>: record {...}` line per compaction: what set it off (`model`, `backstop`, `worker-auto`, `typed`), the context when the model asked and when the CLI compacted, the last notice level and the turns since it, the kept text's and the summary's size, the verbatim tail, how long it took, and the context the next model call reported.
+
+- A Claude processes section in the Diagnostics tab lists every live Claude process with its session, state, age, idle time and memory (its own and its child processes'), shows the box's free memory, and ends idle processes one at a time or all at once. A process mid-turn ends only after a second, confirming click.
+
+- Settings → Oh My Claude has an optional "Wait for free memory before starting Claude" switch, off by default. Turned on, a new local Claude Code process waits while starting it would leave the machine with less free memory than a reserve you set (default 3 GB, capped at 8% of the machine's memory), so a burst of sessions or subagents cannot start more processes than the machine holds. The session's status line says it is waiting, Stop ends the wait, and after the longest wait (default 10 minutes) the turn stops with an error naming the free memory. The block shows the machine's free memory and lets you tune the reserve, the per-process estimate and the wait; changes apply to the next process with no restart. Works on Linux, macOS and Windows.
+
 ### Changed
 
 - The `compact` tool says when not to use it (before the context notice there is little to free, and a compaction does not reset tone or reply language), asks for a closed point and for the call to be the last of the turn, and says that being near the limit is no reason to hurry or wrap up. Its answer adds how far automatic compaction is in tokens and about how much the compaction frees. The `keep` description is a hand-off checklist that also asks for what failed and what is done as opposed to only proposed, and the put-back note says the full transcript is still on disk.
@@ -13,16 +22,30 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 - The context notice has two levels, `compactNotices` (default `[0.8, 0.9]` of the way to automatic compaction), replacing `compactNotice`. A level is heard when the context crosses it between two turn ends, so it is heard again after a compaction brought the context back under it, and a restart no longer decides whether it is heard. The second level asks for the compaction within the next turn.
 - Every summary, automatic ones included, is asked to keep decisions with their reasons, exact names and numbers, failed approaches and pending work, and to mark what was done apart from what was only proposed.
 
-### Added
+- Each session's keeper, the small process that holds Claude across a dsh restart, now uses less memory: about 13 MB of its own instead of 14 MB when it starts, and 17 MB instead of 28 MB after relaying a long session's output. It starts Node in a memory-saving mode, at the cost of a little more CPU per line it passes on.
 
-- Subagents and team members can call `compact`: they cannot choose the moment, so the text is stored, goes into the instructions of the automatic compaction that may come during the task, and is put back word for word after it, through a `PreCompact` and a `SessionStart` hook that read it from a file beside the transcript. A subagent hears the first notice level in the middle of its task. The same hooks carry a top-level session's `keep` through an automatic compaction that comes before the one it asked for.
-- resume.log gets one `compaction <session>: record {...}` line per compaction: what set it off (`model`, `backstop`, `worker-auto`, `typed`), the context when the model asked and when the CLI compacted, the last notice level and the turns since it, the kept text's and the summary's size, the verbatim tail, how long it took, and the context the next model call reported.
+- Ctrl+R's workspace and machine-wide history, and Up in an empty composer, open fast after the first time. Each transcript's prompts and each session log's are kept until the file changes, so an unchanged history no longer reads and re-folds up to 30 transcripts on every request (on a box with 88 MB of recent transcripts: 1.7 s, during which every live session's stream paused, down to a few milliseconds). The kept prompts are capped at a few tens of MB.
 
 ### Fixed
 
 - A dsh tool that turns on while a Claude session runs (a skill that switches tools on when it loads, such as `office` with `office_render` and `office_convert`) now reaches Claude at its next step. The bridge answered the tool list once per Claude process and never said it could change, so the new tools stayed missing from the turn and from ToolSearch. It now declares `tools.listChanged`, and the first tool call after the list changes carries `notifications/tools/list_changed` ahead of its result, so Claude Code lists again.
 
 - A session rebuilt from its Claude transcript (restored after its dsh session was deleted, or reseeded) now shows the messages you sent while Claude was working, each opening the exchange Claude's answer to it belongs to. On this box a third of a session's prompts went missing that way. dsh's own notices, which reach Claude the same way, stay out. This works for messages sent from this version on; older transcripts do not record which messages were yours.
+
+- A Claude session restarted in place (a model switch, a retry) now survives the next dsh restart. The previous Claude's keeper lingers 3 seconds after its Claude ends, and on its way out it wrote its own exit over the new keeper's record and deleted the new keeper's socket. The next dsh start then read the session as ended and dropped the live Claude, or could not reach it. A busy box made the overlap more likely.
+- A wake, restart or limit notice no longer falls back to the old message format when the plugin cannot read the session's log version. dsh 0.2.3 refuses that format and fails the turn the notice opens; every notice now uses the form current dsh accepts.
+
+- Claude no longer reads a subagent's report, a background job's line or another notice that arrives while it is working as a message from you. Claude Code 2.1.333 passes any unmarked mid-turn message on as "The user sent a new message"; the plugin now marks the text you did not type, and Claude Code hands it over as coming from another source. Messages you type mid-turn are unchanged.
+
+- A subagent that finishes a turn and then waits on agents it started (Claude Code 2.1.333 and later) is no longer shown as completed. Its Tasks row stays running, its block in the transcript says it is waiting on its agents, and the update no longer wakes an idle session.
+
+- The plugin's state no longer grows with every session ever made. The cost rows of sessions deleted from dsh are dropped once per start (capped at 3,000 sessions), and a turn end no longer re-reads the whole cost file before writing it.
+
+- Branching a Claude session at an earlier turn now rewinds Claude to exactly that turn. The copy of Claude's history was cut by counting prompts, and the count drifted: in testing, 21 of 23 branches kept turns from after the branch point, so the branched Claude remembered work its conversation did not show. The cut now follows the branch point's last tool call.
+
+- A branched Claude session no longer keeps a later turn whose prompt repeats one from before the branch point, such as a second "ok" or "continue". Each prompt the branch kept now matches one turn in Claude's history, so the repeat ends the copy.
+
+- The usage meter's history is no longer wiped when its file cannot be read for a moment (too many open files, a permission or disk error). Only a missing file starts a fresh history; any other failed read is retried, and nothing is written over the file until a read succeeds.
 
 - Reopening a session from the Restore tab no longer adds a turn the session already has. A slash command sent bare (dsh's session context or model-change note attached to it), a model switch, an image sent alone, and Claude Code's compaction summary each read as new, and the turn was appended a second time with all of Claude's steps in it. A session restored or mirrored from a terminal transcript no longer shows the compaction summary as a message you sent, and the steps after a compaction stay in the turn they belong to.
 
