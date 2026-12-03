@@ -6,6 +6,10 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ## [Unreleased]
 
+## [1.7.3] - 2026-12-03
+
+dsh: runs on 0.2.3-alpha.3; built and tested on 0.2.3-alpha.3.
+
 ### Added
 
 - Subagents and team members can call `compact`: they cannot choose the moment, so the text is stored, goes into the instructions of the automatic compaction that may come during the task, and is put back word for word after it, through a `PreCompact` and a `SessionStart` hook that read it from a file beside the transcript. A subagent hears the first notice level in the middle of its task. The same hooks carry a top-level session's `keep` through an automatic compaction that comes before the one it asked for.
