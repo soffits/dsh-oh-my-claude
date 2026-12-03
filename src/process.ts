@@ -28,6 +28,7 @@ import { STATE_DIR } from "./state.js";
 import { SOCKET_PATH_MAX, keeperSocketPath } from "./keeper-socket.js";
 import { isWebUrl } from "./web-url.js";
 import { isJsonValue, isRec } from "./decode.js";
+import { SLICE_NAME } from "./subagent-hints.js";
 
 export type { JsonValue } from "./dsh.js";
 
@@ -1950,6 +1951,9 @@ export interface ClaudeProcessSpec {
   /** Spawned with the test gate's Stop hook in --settings. Present only when on, so every spec saved
    *  before the gate existed keys the same; a flip replaces the process on the next turn. */
   testGate?: true;
+  /** Hash of the Settings → Lighter subagents MCP and plugin settings a subagent was spawned with. Present
+   *  only when they trim anything, so every spec saved before it existed keys the same. */
+  mcpAllow?: string;
   /** The base URL a settings file gave the CLI at spawn, when it is not the one dsh itself was
    *  started with: a router switched on in settings.json. Absent otherwise, so every spec saved
    *  before the field existed keys the same. A process reads its environment once, so a router
@@ -2457,9 +2461,20 @@ export function readKeeperSpec(dir: string): KeeperSpec | undefined {
   }
 }
 
+/** The `systemd-run` arguments that start `argv` as scope `unit`, placed in `slice` when that is a
+ *  valid slice name. Any other slice value (empty, a typo) adds no flag rather than failing the
+ *  launch: systemd-run would refuse the whole scope and the keeper would fall back to detached. */
+export function scopeArgv(argv: Array<string>, unit: string, slice?: string): Array<string> {
+  const inSlice = slice && SLICE_NAME.test(slice) ? [`--slice=${slice}`] : [];
+
+  return ["--user", "--scope", "--quiet", "--collect", `--unit=${unit}`, ...inSlice, ...argv];
+}
+
 /** Launch the keeper in its own systemd user scope when possible (a service restart's cgroup kill
- *  then misses it), else as a detached process with its own group. */
-export function launchKeeper(argv: Array<string>, unit: string): void {
+ *  then misses it), else as a detached process with its own group. `slice` places the scope in that
+ *  user slice (Settings → Lighter subagents); the detached fallback (macOS, Windows, no user bus) has no
+ *  slices and ignores it. */
+export function launchKeeper(argv: Array<string>, unit: string, slice?: string): void {
   /** Launch the keeper fully detached with stdio discarded, so it survives the parent that started
    *  it. */
   const detached = () => {
@@ -2474,11 +2489,10 @@ export function launchKeeper(argv: Array<string>, unit: string): void {
   try {
     const started = Date.now();
 
-    const c = spawn(
-      "systemd-run",
-      ["--user", "--scope", "--quiet", "--collect", `--unit=${unit}`, ...argv],
-      { detached: true, stdio: "ignore" },
-    );
+    const c = spawn("systemd-run", scopeArgv(argv, unit, slice), {
+      detached: true,
+      stdio: "ignore",
+    });
 
     c.on("error", detached);
     // With --scope, systemd-run runs the keeper itself and lives as long as it does. One that exits
@@ -2687,6 +2701,9 @@ export class ClaudeProcess {
    *  lands in the few ms before it, that one is the one swallowed and the interrupt's answer wakes
    *  in its place: a wake is never lost, only credited to the other result. */
   interruptOwed: boolean = false;
+  /** Set just before a person's Stop kills this process (the interrupt was refused or ignored), so
+   *  its exit does not raise the stopped-tasks card: the person asked for the stop. */
+  stoppedByPerson: boolean = false;
   /** How many lines the queue held when the interrupt went out. Everything queued after it and
    *  up to the answer is the interrupted turn's tail (probed on 2.1.312: a status frame, a fresh
    *  init frame and an `assistant` frame saying "Compaction canceled."), which the next turn would

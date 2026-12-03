@@ -10,10 +10,19 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 - Subagents and team members can call `compact`: they cannot choose the moment, so the text is stored, goes into the instructions of the automatic compaction that may come during the task, and is put back word for word after it, through a `PreCompact` and a `SessionStart` hook that read it from a file beside the transcript. A subagent hears the first notice level in the middle of its task. The same hooks carry a top-level session's `keep` through an automatic compaction that comes before the one it asked for.
 - resume.log gets one `compaction <session>: record {...}` line per compaction: what set it off (`model`, `backstop`, `worker-auto`, `typed`), the context when the model asked and when the CLI compacted, the last notice level and the turns since it, the kept text's and the summary's size, the verbatim tail, how long it took, and the context the next model call reported.
+- Settings → Oh My Claude → Lighter subagents, a switch that is off by default: make each dsh subagent's Claude lighter by loading only dsh's tools or the MCP servers you tick, switching chosen Claude Code plugins off in subagents, and, on Linux with systemd, starting subagent keepers in a slice you set limits on. Your own sessions keep everything. Off by default.
 
 - A Claude processes section in the Diagnostics tab lists every live Claude process with its session, state, age, idle time and memory (its own and its child processes'), shows the box's free memory, and ends idle processes one at a time or all at once. A process mid-turn ends only after a second, confirming click.
 
 - Settings → Oh My Claude has an optional "Wait for free memory before starting Claude" switch, off by default. Turned on, a new local Claude Code process waits while starting it would leave the machine with less free memory than a reserve you set (default 3 GB, capped at 8% of the machine's memory), so a burst of sessions or subagents cannot start more processes than the machine holds. The session's status line says it is waiting, Stop ends the wait, and after the longest wait (default 10 minutes) the turn stops with an error naming the free memory. The block shows the machine's free memory and lets you tune the reserve, the per-process estimate and the wait; changes apply to the next process with no restart. Works on Linux, macOS and Windows.
+
+- The Tasks tab lists running tasks first, each on two lines like the Claude processes list (state dot, title, tokens, Output and Stop, then "Running 2 min" or "Done 1 min ago"), and shows how many tokens each background task or subagent has used, and how many the session's background work has used in total, so a subagent swarm's cost is visible while it runs. The figures are the ones Claude Code reports with each task update; no extra requests are made.
+
+- When Claude Code ends while background work is still running (a crash, an eviction to make room for another session, a respawn after a model change), a card above the composer names the tasks that were stopped, until your next message. Your own Stop raises no card. Before, they vanished from the Tasks tab without a word.
+
+- Phone notices: choose which events send one (a turn finishes, a turn ends with an error, Claude waits for an approval, asks a question, or has a plan to review). Every event stays on until you turn it off, so a box already set up keeps sending what it sent. A turn that ends with an error now says so instead of "finished".
+
+- Phone notices can include the question Claude asked, or the last line of its reply. Off by default; Settings says that text goes to the push service and the webhook.
 
 ### Changed
 
@@ -21,10 +30,15 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 - A compaction the model asks for keeps a verbatim tail of its own choosing: `tail` is `short` (30k tokens), `normal` (70k, the default) or `full` (160k), each at most 35% of the window (`compactTailShort`, `compactTailNormal`, `compactTailFull`, `compactTailCap`). Automatic compaction keeps dsh's `retainTokens` or `retainRatio` as before.
 - The context notice has two levels, `compactNotices` (default `[0.8, 0.9]` of the way to automatic compaction), replacing `compactNotice`. A level is heard when the context crosses it between two turn ends, so it is heard again after a compaction brought the context back under it, and a restart no longer decides whether it is heard. The second level asks for the compaction within the next turn.
 - Every summary, automatic ones included, is asked to keep decisions with their reasons, exact names and numbers, failed approaches and pending work, and to mark what was done apart from what was only proposed.
+- When dsh asks to compact a Claude session while Claude Code is mid-turn, the row now says plainly that Claude Code compacts with its own /compact once the turn ends, and those compaction rows, and the errors for a turn already running, a stopped Claude Code process and a removed remote workspace, read in Chinese when dsh shows Chinese.
 
 - Each session's keeper, the small process that holds Claude across a dsh restart, now uses less memory: about 13 MB of its own instead of 14 MB when it starts, and 17 MB instead of 28 MB after relaying a long session's output. It starts Node in a memory-saving mode, at the cost of a little more CPU per line it passes on.
 
 - Ctrl+R's workspace and machine-wide history, and Up in an empty composer, open fast after the first time. Each transcript's prompts and each session log's are kept until the file changes, so an unchanged history no longer reads and re-folds up to 30 transcripts on every request (on a box with 88 MB of recent transcripts: 1.7 s, during which every live session's stream paused, down to a few milliseconds). The kept prompts are capped at a few tens of MB.
+
+- Settings → Phone notices now says what a push and the webhook receive and who can read them, and warns when the webhook is plain http to an address on the internet.
+
+- The webhook follows a redirect only to its own host; one to another host ends the send.
 
 ### Fixed
 
@@ -32,8 +46,15 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 - A session rebuilt from its Claude transcript (restored after its dsh session was deleted, or reseeded) now shows the messages you sent while Claude was working, each opening the exchange Claude's answer to it belongs to. On this box a third of a session's prompts went missing that way. dsh's own notices, which reach Claude the same way, stay out. This works for messages sent from this version on; older transcripts do not record which messages were yours.
 
+- A message sent while Claude works now reaches Claude together with the line dsh-message-context adds naming who sent it and from which chat, and with a recall plugin's notes. It used to go to Claude the moment it arrived, before those plugins ran, so the sender line followed one model call later as a separate message, which Claude read as empty or took for the header of the next message. A message from someone other than you (a Telegram or Matrix chat, for example) now waits until Claude's running tool returns, then goes in one piece: the sender line, the words, then the notes. Your own typed messages still go at once unless a plugin is seen adding notes to them; from then until dsh restarts, they wait too. Waiting costs one model call. Thanks to @soffits (#375)
+
+- Accessibility and language fixes. Ctrl+R's history search is now a proper combobox: a screen reader reads each prompt as the arrows reach it and hears how many match. The update card no longer animates its countdown bar when the system asks for reduced motion, and that setting now takes effect without a reload. Switches and box colour swatches take a tap over 24 px without looking any bigger. The text the server writes (the plan review dialog, login failures, model errors) now follows the language dsh shows even when no language was picked in Settings, and the "Claude isn't running" and shield errors are translated. Small accent-coloured text is a shade darker in light mode so it stays readable.
+
 - A Claude session restarted in place (a model switch, a retry) now survives the next dsh restart. The previous Claude's keeper lingers 3 seconds after its Claude ends, and on its way out it wrote its own exit over the new keeper's record and deleted the new keeper's socket. The next dsh start then read the session as ended and dropped the live Claude, or could not reach it. A busy box made the overlap more likely.
+
 - A wake, restart or limit notice no longer falls back to the old message format when the plugin cannot read the session's log version. dsh 0.2.3 refuses that format and fails the turn the notice opens; every notice now uses the form current dsh accepts.
+
+- A device can only subscribe through a real browser push service: Google's FCM, Mozilla's autopush, Apple's web push or Microsoft's WNS, on its push path, with no port or user name in the address. Any other host under the same company domain (Google Cloud Storage, for one) was accepted before.
 
 - Claude no longer reads a subagent's report, a background job's line or another notice that arrives while it is working as a message from you. Claude Code 2.1.333 passes any unmarked mid-turn message on as "The user sent a new message"; the plugin now marks the text you did not type, and Claude Code hands it over as coming from another source. Messages you type mid-turn are unchanged.
 

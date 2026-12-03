@@ -18,6 +18,7 @@ import { sshRunner } from "../hold.js";
 import type { HoldRecord } from "../hold.js";
 import type { HealHost } from "../session-heal.js";
 import { Translator } from "../translator.js";
+import type { StoppedTasks } from "./stopped-tasks.js";
 import type { FallbackRecord, SuggestionRow, LiveTask, LiveTaskPatch, HookRun } from "../translator.js";
 import type { FinishReason } from "@deepseek-ai/dsh-llm";
 import type { ClaudeProcessSpec, RelayResult, TurnPrep } from "../process.js";
@@ -137,6 +138,19 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     readonly turnBuffer: Map<string, Array<TurnRecord>>;
     /** Settles once the stored turn records are in `turnBuffer`, or could not be read. */
     private readonly turnsLoaded;
+    /** Set for good by a notice a pre-step listener wrote about a message with no sender
+     *  (`plainMessages`): a producer writes about every message (recall cues), and from then on
+     *  every mid-step message waits for its notices (`waitsForNotices`). The words a turn opens with
+     *  usually set it, since dsh logs their notices with the step, before any mid-step message comes.
+     *  A sender-line plugin such as dsh-message-context never sets it, so the owner's own steers keep
+     *  going at once. One flag for the whole box, not per session, since a plugin that writes notices
+     *  is loaded for every session. In memory only: after a dsh restart the first such notice sets it
+     *  again, so a producer removed since costs nothing. */
+    private noticesSeen;
+    /** Ids of recent messages with no sender: each mid-step one written to stdin without waiting,
+     *  and each one dsh logs, a turn's opening words among them. What a notice must name to set
+     *  `noticesSeen`. Emptied at 200, since a notice comes within a step of its message. */
+    private readonly plainMessages;
     /** What the running turn has done so far, per session, for the status row: output tokens across
      *  the finished assistant messages, plus the thinking estimate for the block the model is in now.
      *  The estimate is cleared when the next usage frame lands, since that frame counts the same
@@ -205,6 +219,9 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     displayName: string;
     settingsNs: string;
     stateDir: string;
+    /** The box's hints as the last `prepare` read them: the keeper launch that follows a turn's
+     *  prepare takes the subagent slice from here (`keeperSlice`). Empty, so no slice, before then. */
+    boxHintsSeen: Record<string, boolean | number>;
     /** Attach the mounted context and config, then load every persisted store (permission modes, tool modes, terminal sync, turn records, asides, starters and limit waits) so a resumed adapter reads as it left off. */
     constructor(ctx: PluginContext, config: Schemastery.TypeT<typeof Config>);
     /** Put the stored turn records back, merged under any a live turn already wrote, then repair
@@ -679,6 +696,13 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      *  that ends while no turn is reading stays until the next turn drains the queue; Stop on it
      *  then shows the CLI's error. */
     readonly sessionTasks: Map<string, Map<string, LiveTask>>;
+    /** Per session, the running token total of its background work. Kept when the process goes
+     *  (reap, eviction, exit) so the total spans the session, not one process: one number per
+     *  session this dsh ran, and a dsh session id is never reused. */
+    readonly taskTokens: Map<string, number>;
+    /** Per session, the background tasks a process exit took with it, for the dock card. Kept past
+     *  `forgetSession` (an eviction is one such exit); cleared when the next prompt goes out. */
+    readonly exitStopped: Map<string, StoppedTasks>;
     /** The last `HOOK_RUNS_KEPT` hook results per session, newest last, for the Diagnostics tab. */
     readonly hookRuns: Map<string, HookRun[]>;
     /** dsh session id → the model switch its last turn reported (a safety refusal, a primary-model
@@ -1006,6 +1030,23 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     /** One task frame into the session's live list (`applyTaskPatch` holds the rules); the map is
      *  created on the first frame so a session with no tasks owns no entry. */
     noteTask(sessionId: string, taskId: string, patch: LiveTaskPatch): void;
+    /** Tokens the session's background tasks and subagents used while this dsh ran, ended rows the
+     *  list already dropped included. 0 for a session whose tasks never reported a count. */
+    taskTokensFor(sessionId: string): number;
+    /** A process for `sessionId` ended, or is about to: every task on its list that had not ended
+     *  is marked stopped and named on the session's card, since the CLI sends no frame for work its
+     *  own exit ends. Idempotent: a second call for the same exit finds nothing live. Publishes only
+     *  when something stopped. Never keeps a process alive; it runs after the decision to end it.
+     *  `byPerson` (their Stop killed the process) still marks the rows but raises no card: the person
+     *  asked for the stop and needs no notice of it (owner, 2026-12-02). Only rows started before
+     *  `before` are this exit's: a respawn's replacement owns the newer ones. */
+    noteExitStopped(sessionId: string, byPerson?: boolean, before?: number): void;
+    /** Every process's exit callback. Names the background tasks the exit took (none when the
+     *  person's own Stop killed it), and when the registry still holds this process, drops it and the
+     *  session's task list. On a respawn the replacement is registered before the old process ends
+     *  and may already have started tasks in the shared list, so only rows older than the
+     *  replacement are the old process's to stop. */
+    processExited(sessionId: string, key: string, p: ClaudeProcess): void;
     /** One finished hook into the session's log, dropping the oldest past `HOOK_RUNS_KEPT`. */
     noteHookRun(sessionId: string, run: HookRun): void;
     /** The session's kept hook runs, oldest first. Empty for a session this adapter never ran. */
@@ -1073,7 +1114,8 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     private publishAwaiting;
     /** Hand a finished turn or an open prompt to the phone notifier, which sends it after the box's
      *  delay unless the prompt with `requestId` was answered, or a prompt or steer went to the session,
-     *  by then. Does nothing while phone notices are off; the notifier reads the switch itself. */
+     *  by then. Does nothing while phone notices or this event are off; the notifier reads the
+     *  switches itself. `detail` is read at send time and only when the person opted in to it. */
     private notifyLater;
     /** The asides body for one session to its streams, read from the session's mount. A publish
      *  does not re-arm hold timers (`touch: false`); only the card's own read does. */
@@ -1532,11 +1574,27 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      * - `prompt`: a normal turn; steers Claude already got live are dropped from the prompt.
      */
     continuationFor(options: SessionOptions, forceFresh?: boolean): Continuation;
-    /** Write one mid-turn message to the CLI's stdin whole, marking it sent on a good write so no
-     *  later delivery repeats it; `uuid` names the line for `cancel_async_message`. Answers whether
-     *  it was written: false for a message with neither text nor image, and for a dead process.
-     *  Text the person did not type goes out `isSynthetic` (`relayedNotTyped`). */
+    /** Remember the id of a message with no sender, so a notice that names it sets `noticesSeen`.
+     *  Starts the set over at 200 ids, and ignores an empty id. */
+    private notePlain;
+    /** Leave a mid-step message in dsh's inbox for the park at the CLI's next tool result, where dsh
+     *  draws it with what its pre-step adds and openTurn writes it (`steerLines`): the park flag goes
+     *  up, it counts in `forwarded`, and a typed one is listed on the steer card as `boundary`, with
+     *  its chips. Skips what Claude already has and a message with neither text nor an attachment. */
+    private parkOnBoundary;
+    /** The messages waiting in a session's next-step inbox; none when the agent cannot be read (a
+     *  scope reloading). */
+    private nextStepInbox;
+    /** Write one mid-turn line to the CLI's stdin whole, marking each of `keys` sent on a good write
+     *  so no later delivery repeats them (a line `steerLines` folded delivers its notices' keys too);
+     *  `uuid` names the line for `cancel_async_message`. Answers whether it was written: false for a
+     *  message with neither text nor image, and for a dead process. Text the person did not type goes
+     *  out `isSynthetic` (`relayedNotTyped`). */
     private writeSteerMessage;
+    /** Write one line `steerLines` built: the message with the notices folded into it, under the
+     *  uuid its own sender gets (a person's carries the typed mark), every key it delivers marked
+     *  sent. Answers what `writeSteerMessage` answers. */
+    private writeLine;
     /** A copy of a mid-turn message with each file block replaced by the `[File …]` text dsh would
      *  send for it, so the message can go over stdin before dsh assembles a request. Undefined when
      *  it cannot: a file on a dsh without `fileRequestText`, or an image with no attachment store to
@@ -1604,6 +1662,12 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      *  boundary frame can reach stdout before the row is flushed. Undefined with no transcript, no
      *  matching row after both reads, or a box that cannot be read, which is logged. */
     compactSummary(cwd: string, claudeId: string | undefined, preTokens: number | undefined): Promise<string | undefined>;
+    /** The systemd slice a new keeper for `sessionId` starts in: the Settings → Lighter subagents slice for a
+     *  dsh subagent's session, read from the hints the last `prepare` saw (the turn that spawns the
+     *  keeper), undefined for a top-level one or when no slice is set. Left out of
+     *  the process spec on purpose: a slice only places a keeper as it starts, and moving a running
+     *  Claude would mean killing its turn, so a changed slice applies from the next spawn. */
+    keeperSlice(sessionId: string): string | undefined;
     /** A dsh child agent's session: a subagent or a team member. dsh settles and disposes it as soon
      *  as it is idle, so nothing is scheduled on it then (`syncCompaction`). */
     isSubagentSession(sessionId: string): boolean;
