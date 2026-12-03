@@ -511,7 +511,7 @@ export declare function sshInvocation(host: string, command: string, args: Array
  */
 export declare const sshSpawner: (host: string, resolveCwd?: (cwd: string) => string, far?: FarEnv) => Spawner;
 /** stdin line for one user turn. `session_id` empty and `parent_tool_use_id` null match what the SDK
- *  writes. `uuid` names the line; the CLI keeps it as the message's id (`typed-steers.ts` reads its mark).
+ *  writes. `uuid` names the line for a later `cancel_async_message`; the CLI keeps it as the message's id.
  *  `composed` marks it as the SDK's `verbatimPrompts` does (`client_composed`): the CLI then sends the
  *  text as written, with no `@path` expansion, no slash-command dispatch and none of the context it
  *  attaches at a turn's start (nested CLAUDE.md files, skill and tool listings, reminders).
@@ -542,6 +542,9 @@ export interface RewindResult {
     insertions?: number;
     deletions?: number;
 }
+/** Whether a `cancel_async_message` reply says the CLI gave the message back. False for anything
+ *  else, including a reply shape a newer CLI changed, so a doubt reads as "already sent". */
+export declare function decodeCancelled(v: JsonValue | undefined): boolean;
 /** A `rewind_conversation` answer, keeping only the fields the panel shows. */
 export declare function decodeRewindResult(v: JsonValue | undefined): RewindResult;
 /**
@@ -842,6 +845,9 @@ export interface ClaudeProcessSpec {
     /** Spawned with the test gate's Stop hook in --settings. Present only when on, so every spec saved
      *  before the gate existed keys the same; a flip replaces the process on the next turn. */
     testGate?: true;
+    /** Hash of the Settings → Lighter subagents MCP and plugin settings a subagent was spawned with. Present
+     *  only when they trim anything, so every spec saved before it existed keys the same. */
+    mcpAllow?: string;
     /** The base URL a settings file gave the CLI at spawn, when it is not the one dsh itself was
      *  started with: a router switched on in settings.json. Absent otherwise, so every spec saved
      *  before the field existed keys the same. A process reads its environment once, so a router
@@ -967,9 +973,15 @@ export interface KeeperSpec {
 }
 /** The spawn arguments a keeper was started with, for adopting or respawning it after a restart. */
 export declare function readKeeperSpec(dir: string): KeeperSpec | undefined;
+/** The `systemd-run` arguments that start `argv` as scope `unit`, placed in `slice` when that is a
+ *  valid slice name. Any other slice value (empty, a typo) adds no flag rather than failing the
+ *  launch: systemd-run would refuse the whole scope and the keeper would fall back to detached. */
+export declare function scopeArgv(argv: Array<string>, unit: string, slice?: string): Array<string>;
 /** Launch the keeper in its own systemd user scope when possible (a service restart's cgroup kill
- *  then misses it), else as a detached process with its own group. */
-export declare function launchKeeper(argv: Array<string>, unit: string): void;
+ *  then misses it), else as a detached process with its own group. `slice` places the scope in that
+ *  user slice (Settings → Lighter subagents); the detached fallback (macOS, Windows, no user bus) has no
+ *  slices and ignores it. */
+export declare function launchKeeper(argv: Array<string>, unit: string, slice?: string): void;
 /** Whether a `systemd-run --scope` that exited with `code` after `elapsedMs` failed to start the
  *  keeper rather than outliving it. A keeper stays up at least three seconds after its Claude dies,
  *  so a non-zero exit inside two seconds is systemd-run refusing, not the keeper ending. */
@@ -997,10 +1009,13 @@ export type SteerAttachment = {
     name?: string;
     bytes: number;
 };
-/** A typed steer Claude has not read yet, keyed by its dsh message id in `steers`. It waits in
- *  dsh's inbox, in one of two ways: during a dsh tool (`relayed`), dsh staples it to the relay
- *  result at the tool's end; during a native tool (`boundary`, counted in `forwarded`), it parks
- *  the step at the next tool result, and dsh delivers it with what its pre-step adds. */
+/** A typed steer Claude has not read yet, keyed by its dsh message id in `steers`. Three kinds:
+ *  written to stdin during a native tool (has the line's `uuid`, and `cancel_async_message`
+ *  takes it back); left in dsh's inbox during a dsh tool (`relayed`, never written, so there is
+ *  nothing to cancel; dsh staples it to the relay result at the tool's end); or left in dsh's inbox
+ *  during a native tool because it carries a file or image, which stdin cannot take (`boundary`:
+ *  counted in `forwarded`, it parks the step at the next tool result, where dsh delivers it
+ *  whole). */
 export type WaitingSteer = {
     /** Its steerKey, the entry in the process's `sent` set (never added for a steer dsh holds). */
     key: string;
@@ -1011,13 +1026,20 @@ export type WaitingSteer = {
     /** Present only when the message carries a file or image. */
     attachments?: Array<SteerAttachment>;
 } & ({
+    /** The stdin line's uuid, which `cancel_async_message` names. */
+    uuid: string;
+    relayed?: false;
+    boundary?: false;
+} | {
+    uuid?: undefined;
     /** Waiting in dsh's inbox while the CLI is inside a dsh tool. */
     relayed: true;
     boundary?: false;
 } | {
+    uuid?: undefined;
     relayed?: false;
-    /** Waiting in dsh's inbox for the park at the next tool result. Named apart from
-     *  `ClaudeProcess.parked`, the step's own state. */
+    /** Waiting in dsh's inbox for the next tool result, since its file or image cannot go over
+     *  stdin. Named apart from `ClaudeProcess.parked`, the step's own state. */
     boundary: true;
 });
 /**
@@ -1079,6 +1101,9 @@ export declare class ClaudeProcess {
      *  lands in the few ms before it, that one is the one swallowed and the interrupt's answer wakes
      *  in its place: a wake is never lost, only credited to the other result. */
     interruptOwed: boolean;
+    /** Set just before a person's Stop kills this process (the interrupt was refused or ignored), so
+     *  its exit does not raise the stopped-tasks card: the person asked for the stop. */
+    stoppedByPerson: boolean;
     /** How many lines the queue held when the interrupt went out. Everything queued after it and
      *  up to the answer is the interrupted turn's tail (probed on 2.1.312: a status frame, a fresh
      *  init frame and an `assistant` frame saying "Compaction canceled."), which the next turn would

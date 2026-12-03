@@ -16,6 +16,7 @@ import {
 } from "../self-compact.js";
 import { AUTOCOMPACT_PCT_ENV } from "./cli-compaction.js";
 import { ISOLATED_ENV, ISOLATED_SETTINGS } from "./isolate.js";
+import type { McpAllowSettings } from "./mcp-allow.js";
 import type { stopHookSettings } from "../test-gate.js";
 import { CHILD_ENV, shq, sshArgs, userTurnLine } from "../process.js";
 import { probeRawToolRows } from "../rows-probe.js";
@@ -477,6 +478,7 @@ export function buildArgs({
   dshSystem,
   compactPct,
   testGate,
+  mcpAllow,
 }: Pick<GenerateOptions<string>, "reasoningEffort" | "system" | "purpose"> & {
   /** dsh's own system prompt (`dshSystemPrompt`), passed only under `systemPrompt: dsh`. It
    *  replaces Claude Code's prompt rather than following it. */
@@ -498,6 +500,9 @@ export function buildArgs({
   /** The test gate's Stop hook (`stopHookSettings`), when the workspace has the gate on. Merged
    *  into --settings for a session's own process; a side call never gets it. */
   testGate?: ReturnType<typeof stopHookSettings> | undefined;
+  /** Settings → Lighter subagents' MCP and plugin settings (`mcpAllowSettings`) for a subagent's own
+   *  process. Merged into --settings; a side call never gets it. */
+  mcpAllow?: McpAllowSettings | undefined;
 }) {
   const args = ["-p"];
 
@@ -554,6 +559,10 @@ export function buildArgs({
   // a keeper and a box the same way the rest of the command line does.
   if (!purpose && compactPct !== undefined) {
     settings.env = { [AUTOCOMPACT_PCT_ENV]: String(compactPct) };
+  }
+
+  if (mcpAllow && !purpose) {
+    Object.assign(settings, mcpAllow);
   }
 
   if (Object.keys(settings).length > 0 && supports(flags, "--settings")) {
@@ -683,7 +692,7 @@ export function buildArgs({
   return args;
 }
 
-/** One stream-json input line: the user turn with text and inline images. `uuid` goes on the line, and the CLI keeps it as the message's id. */
+/** One stream-json input line: the user turn with text and inline images. `uuid` goes on the line so a later `cancel_async_message` can name it. */
 export function buildInput(
   prompt: string,
   images: Array<{ mediaType: string; data: string }>,

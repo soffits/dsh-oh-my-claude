@@ -12,6 +12,7 @@ import type { ToolMode } from "./rows-probe.js";
 import { errorText } from "./process.js";
 import { bindServerLocale } from "./locale.js";
 import { compactTool } from "./self-compact.js";
+import { loadClientLocale } from "./client-locale.js";
 
 export { markBusy, takeInterrupted } from "./state.js";
 
@@ -206,6 +207,7 @@ export function apply(ctx: PluginContext, config: Schemastery.TypeT<typeof Confi
   bindServerLocale({
     describe: (options) => ctx.get("settings")?.describe?.(options) ?? [],
   });
+  void loadClientLocale(STATE_DIR);
   const adapter = new ClaudeCodeAdapter(ctx, config);
   const claudeHome = adapter.claudeHome;
   ctx.llm.registerConfigurableProviders([
@@ -643,6 +645,7 @@ export function apply(ctx: PluginContext, config: Schemastery.TypeT<typeof Confi
       pluginWarnings: (sessionId: string) =>
         adapter.ownerFor(sessionId).pluginWarningsFor(sessionId),
       liveTasks: (sessionId: string) => adapter.ownerFor(sessionId).liveTasksFor(sessionId),
+      taskTokens: (sessionId: string) => adapter.ownerFor(sessionId).taskTokensFor(sessionId),
       load: {
         sources: () => adapter.loadSources(),
         end: (sessionId: string, force: boolean) => adapter.endProcess(sessionId, force),

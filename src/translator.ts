@@ -557,13 +557,19 @@ const LIMIT_NAMES = new Map<string, ServerKey>([
   ["overage", "limitCredit"],
 ]);
 
-/** Turns the CLI's stream-json events into the markdown and tool rows one dsh turn shows. */
-/** What the live translator tells the adapter about the running turn, for the status row. */
+/** How a turn ended, read off its result frame: whether the CLI flagged it an error, and the
+ *  final reply text (masked when secret masking is on), undefined when the frame carried none. */
+export interface TurnEnd {
+  failed: boolean;
+  reply: string | undefined;
+}
+
 /** The CLI's own spinner modes, from its stream reducer (2.1.280): what the working line's shimmer
  *  does depends on which one is current. The CLI's fifth, `tool-input` (a tool_use block streaming
  *  its input), is reported as `responding` here because the CLI draws both the same way. */
 export type LiveMode = "requesting" | "responding" | "thinking" | "tool-use";
 
+/** What the live translator tells the adapter about the running turn, for the status row. */
 export interface TurnProgress {
   /** The estimate for the thinking block in progress, cumulative for that block. */
   thinking?: number;
@@ -651,8 +657,8 @@ export interface LiveTaskPatch {
  *  read by a process this adapter no longer has), and a start for a known id only moves its status.
  *  A terminal status on an already ended row changes nothing: the CLI sends `killed` then `stopped`
  *  for one Stop, and the first is the one that ended it. A `waiting` patch marks the row and any
- *  later status clears the mark. Returns how many tokens the row gained; 0 for a row the map does
- *  not hold. */
+ *  later status clears the mark. Returns how many tokens the row gained, so the caller can keep a
+ *  session total that outlives rows `ENDED_TASKS_KEPT` drops; 0 for a row the map does not hold. */
 export function applyTaskPatch(
   tasks: Map<string, LiveTask>,
   taskId: string,
@@ -841,8 +847,8 @@ export class Translator {
   onToolCall?: (callId: string, name: string, args: string) => number | undefined;
   /** Injected: append tool/result to the dsh session for a native Claude Code tool. */
   onToolResult?: (callId: string, text: string, isError: boolean, meta?: ToolResultMeta) => void;
-  /** Injected: fire per-turn accounting summary from the result frame. */
-  onResult?: (summary: TurnRecord) => void;
+  /** Injected: fire per-turn accounting summary from the result frame, with how the turn ended. */
+  onResult?: (summary: TurnRecord, end: TurnEnd) => void;
   /** Injected: mask secret values in tool results before they are shown or appended. */
   redact?: (s: string) => string;
   /** Injected: the CLI's slash-command catalog and tool names from its init frame. */
@@ -964,7 +970,7 @@ export class Translator {
     log?: (level: string, msg: string) => void;
     onToolCall?: (callId: string, name: string, args: string) => number | undefined;
     onToolResult?: (callId: string, text: string, isError: boolean, meta?: ToolResultMeta) => void;
-    onResult?: (summary: TurnRecord) => void;
+    onResult?: (summary: TurnRecord, end: TurnEnd) => void;
     redact?: (s: string) => string;
     onInit?: (
       commands: Array<string>,
@@ -1853,7 +1859,13 @@ export class Translator {
             }
           }
 
-          this.onResult?.(record);
+          // Kept out of `record`, which is written to disk: the reply is read only by a phone
+          // notice the person opted in to, and is masked like a tool result first.
+          const reply = stringOf(e.result);
+          this.onResult?.(record, {
+            failed: e.is_error === true,
+            reply: reply !== undefined && this.redact ? this.redact(reply) : reply,
+          });
         }
 
         // What the last step spent, before the chunk that ends the stream: dsh fails a stream that

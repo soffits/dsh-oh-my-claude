@@ -136,6 +136,7 @@ import { transcriptsRoutes } from "./routes/transcripts.js";
 import { filesRoutes } from "./routes/files.js";
 import { settingsRoutes } from "./routes/settings.js";
 import { testGateRoutes } from "./routes/test-gate.js";
+import { subagentLimitsRoutes } from "./routes/subagent-limits.js";
 import { memoryRoutes } from "./routes/memory.js";
 import { statusRoutes } from "./routes/status.js";
 import { controlsRoutes } from "./routes/controls.js";
@@ -1929,6 +1930,7 @@ export interface RouteCtx {
   listAllTranscripts: typeof listAllTranscripts;
   liveCount: SessionRouteOptions["liveCount"];
   liveTasks: SessionRouteOptions["liveTasks"];
+  taskTokens: SessionRouteOptions["taskTokens"];
   load: SessionRouteOptions["load"];
   liveTurn: SessionRouteOptions["liveTurn"];
   log: SessionRouteOptions["log"];
@@ -2663,6 +2665,8 @@ export interface SessionRouteOptions {
   sideQuestions?: Map<string, Array<AsideEntry>>;
   /** Claude's own live tasks for a session, for the Tasks tab. */
   liveTasks?: (sessionId: string) => Array<LiveTask>;
+  /** Tokens the session's background tasks and subagents have used, rows long dropped included. */
+  taskTokens?: (sessionId: string) => number;
   /** The load view: every live Claude process's facts, and the reaper's kill for one or all idle. */
   load?: {
     sources: () => Array<LoadSource>;
@@ -2880,6 +2884,7 @@ export function registerSessionRoutes(
     permissionAsks,
     sideQuestions,
     liveTasks,
+    taskTokens,
     load,
     stopTask,
     taskOutput,
@@ -3434,6 +3439,7 @@ export function registerSessionRoutes(
       listAllTranscripts,
       liveCount,
       liveTasks,
+      taskTokens,
       load,
       liveTurn,
       log,
@@ -3528,6 +3534,13 @@ export function registerSessionRoutes(
       testGateRoutes({ ROUTE_PREFIX, stateDir: STATE_DIR, json, readBody }),
       memoryRoutes({ ROUTE_PREFIX, json }),
       secondOpinionRoutes(routeCtx),
+      subagentLimitsRoutes({
+        ROUTE_PREFIX,
+        json,
+        spawnMode,
+        cwds: async () =>
+          (await sessionPersistence.list()).map(headerOf).flatMap((h) => (h.cwd ? [h.cwd] : [])),
+      }),
     ];
 
     if (accounts) {

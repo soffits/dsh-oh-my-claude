@@ -22,6 +22,7 @@ import type { PluginContextOverrides } from "../test-context.js";
 import { cliMidTurn, compactionRoute } from "./cli-compaction.js";
 import type { CompactionFacts } from "./cli-compaction.js";
 import { tempDir } from "../test-tmp.js";
+import { setClientLocale } from "../locale.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { projectDirName } from "./transcript-watch.js";
 import { keepFileOf } from "../self-compact.js";
@@ -267,7 +268,7 @@ const boundary: ClaudeEvent = {
 
   // dsh still prices the prompt the last request reported, so it asks again in the same check:
   // refused until the next request reports the compacted one, and nothing is owed.
-  await assert.rejects(a.compactionFromCli("s1"), /compacted this session already/);
+  await assert.rejects(a.compactionFromCli("s1"), /already compacted this session/);
   assert.equal(written.filter((l) => l.includes("/compact")).length, 1, "one /compact, not two");
   assert.equal(a.owedCompactions.has("s1"), false);
 }
@@ -348,6 +349,20 @@ for (const state of midTurn) {
 }
 
 assert.match(await resumeLog(), /compaction s1: refused, owed until idle: Claude Code is mid-turn/);
+
+// The row dsh draws reads the person's language; the log keeps its English.
+{
+  setClientLocale("zh");
+
+  try {
+    const a = adapterWith();
+    const { proc } = cliAnswering([boundary], { busy: true });
+    a.processes.set(registryKey(a.providerId, "s1"), proc);
+    await assert.rejects(a.compactionFromCli("s1"), /这一轮结束后/);
+  } finally {
+    setClientLocale(undefined);
+  }
+}
 
 // The refusal reaches dsh as a failed stream, so its compaction fails at once and the step goes on.
 {
@@ -475,7 +490,7 @@ for (const mode of ["relay", "steer", "prompt"] as const) {
     settled.push(id);
   };
 
-  await assert.rejects(a.turn(options).next(), /stop here|no turn state/);
+  await assert.rejects(a.turn(options).next(), /stop here|lost its turn state/);
   assert.deepEqual(
     settled,
     ["s1"],
@@ -664,7 +679,7 @@ for (const mode of ["relay", "steer", "prompt"] as const) {
 {
   const a = adapterWith();
   a.compactQueued.add("s1");
-  await assert.rejects(a.compactionFromCli("s1"), /typed \/compact/);
+  await assert.rejects(a.compactionFromCli("s1"), /\/compact you typed/);
 }
 
 // A turn the CLI started on its own (output queued, no dsh turn reading): /compact is not written
