@@ -204,8 +204,11 @@ function linkProfile(home: string, env: NodeJS.ProcessEnv, bundles: Array<string
 /** A model a scenario switches to, with compaction-basic's threshold ratio for it. */
 type Target = { provider: string; model: string; ratio: number };
 
-/** One compaction-basic `modelPolicies` entry, as patch lines. */
-const policy = (provider: string, model: string, ratio: number, retain = 2000) => [
+/** One compaction-basic `modelPolicies` entry, as patch lines. `retainTokens` stays under what
+ *  follows the long prompt on dsh's surface: the reply and dsh's session reminder come to about 211
+ *  tokens. At 2000 compaction-basic found no range to compact and returned without a word, so dsh
+ *  never compacted (2026-12-03, a scratch DSH_HOME that lists 13 skills). */
+const policy = (provider: string, model: string, ratio: number, retain = 100) => [
   `      - provider: ${provider}`,
   `        model: ${model}`,
   `        thresholdRatio: ${ratio}`,
@@ -221,6 +224,7 @@ function patchFile(
   webPort?: number,
   disallow: Array<string> = [],
   retain?: number,
+  isolate = false,
 ) {
   // The acp entry picks its sessions' model itself, ahead of agent-default-model.
   const out = [
@@ -239,8 +243,16 @@ function patchFile(
     ...targets.flatMap((t) => policy(t.provider, t.model, t.ratio)),
   ];
 
+  if (disallow.length > 0 || isolate) {
+    out.push("- id: oh-my-claude", "  config:");
+  }
+
   if (disallow.length > 0) {
-    out.push("- id: oh-my-claude", "  config:", `    disallowedTools: [${disallow.join(", ")}]`);
+    out.push(`    disallowedTools: [${disallow.join(", ")}]`);
+  }
+
+  if (isolate) {
+    out.push("    isolate: true");
   }
 
   if (webPort !== undefined) {
@@ -740,6 +752,9 @@ type Scenario = {
   bundles?: Array<string>;
   /** Claude Code tools the plugin keeps from the CLI (its `disallowedTools`). */
   disallow?: Array<string>;
+  /** Run the CLI under the plugin's `isolate`: none of this box's Claude Code settings, hooks or
+   *  plugins, for a scenario whose token count they would change. */
+  isolate?: boolean;
   /** Extra environment for dsh and the CLI it spawns. */
   env?: Record<string, string>;
   /** Whether the session keeps one Claude process throughout; a model switch may respawn it. */
@@ -881,6 +896,9 @@ function childScenario(
     bridge: true,
     bundles,
     disallow: OWN_AGENTS,
+    // The child crosses by reading two files whole; a box's context-mode hook refused a large Read
+    // and the child peaked at 62,037 (2026-12-03). Isolate keeps the plugin's own MCP bridge.
+    isolate: true,
     oneProcess: false,
     steps: async ({ prompt, home, sessionId }) => {
       await prompt(`${MEDIUM}Reply with exactly: OK`);
@@ -1065,6 +1083,10 @@ const SCENARIOS: Array<Scenario> = [
     // its output and summary reserves): under dsh's 80,000, over what it keeps after compacting.
     // CLAUDE_AUTOCOMPACT_PCT_OVERRIDE did not take on 2.1.316 under stream-json.
     env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000" },
+    // The files have to reach the context whole. A box's own Claude Code plugin can stop that:
+    // context-mode's hook refuses a large Read and the model summarizes through its tool instead,
+    // so turn 1 peaked at 43,691 and the CLI never compacted (2026-12-03).
+    isolate: true,
     steps: async ({ prompt, state, sessionId }) => {
       await prompt(`${READ_ALL} Then reply with only the last line of part3.txt.`);
       await waitFor(() => count(routeLog(state, sessionId), "reused") > 0, 120_000);
@@ -1099,6 +1121,10 @@ const SCENARIOS: Array<Scenario> = [
   {
     name: "s4",
     ratio: 0.4,
+    // Sonnet runs on a 1M window, where 0.4 would be 400,000. A switch is priced from dsh's own
+    // estimate of the history (about 72,000 here), not the CLI's reported usage, so 0.05 (50,000)
+    // is what puts the switch past Sonnet's threshold, as in s6.
+    targets: [{ provider: "claude-code", model: SONNET, ratio: 0.05 }],
     oneProcess: false,
     steps: async ({ prompt, switchTo }) => {
       await prompt(BIG_OK);
@@ -1139,6 +1165,9 @@ const SCENARIOS: Array<Scenario> = [
   {
     name: "s5",
     ratio: 0.4,
+    // deepseek-flash runs on a 1,048,576 window: 0.05 puts its threshold at 52,428, under dsh's
+    // estimate of the history, so the switch has a compaction ahead of its request.
+    targets: [{ provider: "deepseek-official", model: "deepseek-flash", ratio: 0.05 }],
     // Lists deepseek-flash among the models; its own request then fails on the key, after the
     // compaction this scenario is about.
     env: { DEEPSEEK_API_KEY: "sk-dummy-for-the-live-check" },
@@ -1367,6 +1396,7 @@ async function runScenario(s: Scenario) {
       s.bridge ? await freePort() : undefined,
       s.disallow,
       s.retain,
+      s.isolate,
     );
 
     acp = new Acp(env, patch, join(root, "dsh.stderr"));
