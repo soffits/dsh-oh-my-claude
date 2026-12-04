@@ -6,6 +6,19 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ## [Unreleased]
 
+### Changed
+
+- The Sessions tab, the Restore list and prompt recall in a new session come up faster. Listing transcripts used to read the start of every transcript on each open; it now reads only the ones that changed since the last list, and reads them all in the background 20 seconds after dsh starts, so an open after that is quick even right after a restart. Measured on a box with 2,125 transcripts: the Sessions tab's list in about 20 ms instead of 1.5 s, one project's in a few milliseconds instead of 310 ms.
+- Searching transcripts in the Sessions tab answers in about 15 ms after the first search in a workspace, instead of about 4 seconds every time. A search keeps the searchable text of the transcripts it read, about 1% of their size, and reads again only the ones that changed since; the others are only checked with grep for the word, which across every project on a box with 4.9 GB of transcripts takes about 1.5 s.
+- Settings, files, tasks, status, history and recall requests that name a project or session answer about 90 ms sooner. Each one used to read every dsh session record; that list is now kept until dsh makes a session, or for up to 30 seconds.
+- The Tasks tab's list of earlier subagents opens without reading the session's whole transcript when the session never ran a subagent.
+- A running Claude turn costs the browser far less. The working line's spinner and figures replaced their text nodes on every frame, and Chrome answered each one by restyling the whole chat item; they now change the text in place. At phone speed a running session went from about 8.9 s of work in 10 idle seconds to 4.1 s (3.3 s without the plugin), and typing 60 characters from 9.1 s to 4.0 s (3.1 s without it).
+- Typing in the composer no longer re-reads every prompt the session has sent to colour `ultrathink`, and no longer looks up the speed figure on every keystroke.
+
+### Fixed
+
+- The context card above the composer goes away once dsh's own compaction of the session has run. dsh runs Claude Code's `/compact` after the turn ends, and the card's one read landed while it ran, when Claude Code still reports the full figure, so the card stayed up over a compacted session until the next turn. It now reads again when that compaction finishes.
+
 ## [1.7.3] - 2026-12-03
 
 dsh: runs on 0.2.3-alpha.3; built and tested on 0.2.3-alpha.3.
