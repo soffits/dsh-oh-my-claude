@@ -434,6 +434,11 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      *  which also reads memory, so the event stays cheap. Coalesced to one per 300 ms, since a swarm
      *  starts many turns at once. */
     publishProcesses(): void;
+    /** Tell the session's tabs its Claude context was just compacted, so the context nudge drops the
+     *  figure it read before. dsh's own compaction runs inside a turn (its check before the step),
+     *  when the card cannot read the CLI again, so without this the old figure stayed up until the
+     *  turn ended. */
+    publishCompacted(sessionId: string): void;
     /** End one session's process the way the reaper does (kill, drop, forget). Anything not idle is
      *  refused with "busy" unless `force`, which the panel sends only after a person confirmed. The
      *  session resumes from its transcript on its next message. */
@@ -1559,8 +1564,18 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      *  forget their sessions. Runs before each spawn and on every WATCH_SWEEP_MS tick of `apply`'s
      *  sweep; before #241 it ran only before a spawn, so an idle process lived until another session
      *  started one. A process mid-turn, waiting on a relayed tool, parked for a steer, running a
-     *  background task, or whose CLI wrote turn output within processIdleMs is never idle. */
+     *  background task, or whose CLI wrote turn output within its idle time is never idle. A dsh
+     *  child agent (subagent or team member) gets the minutes set under Settings → Finished
+     *  subagents instead (1 by default, read from `boxHintsSeen`): it is done once idle, and a swarm
+     *  of 20 finished workers held about 6 GB for the full 30 minutes (2026-12-04). */
     reapIdle(): void;
+    /** The `refreshBoxHints` read in flight, so a sweep that comes while a slow read is still out
+     *  waits on that one instead of starting another. */
+    private hintsRead;
+    /** Read the box's hints again into `boxHintsSeen`, so the sweep's reap follows a Settings change
+     *  within one tick rather than at the next turn's `prepare`. One read at a time; rejects when
+     *  the read does. */
+    refreshBoxHints(): Promise<void>;
     /** Reap the idle, then kill the longest-idle settled processes until a spawn fits under
      *  maxProcesses. Before each spawn only: the cap is room for the next process, not a target. */
     evict(): void;

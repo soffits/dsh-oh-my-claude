@@ -978,6 +978,8 @@ function childScenario(
         shown(all),
       );
       turnStartCompaction(name, v, { id: childId, events: child, log: childLog }, at);
+
+      return undefined;
     },
   };
 }
@@ -1015,6 +1017,8 @@ const SCENARIOS: Array<Scenario> = [
       }
 
       turnStartCompaction("s1", v, { id: v.sessionId, events: v.events, log: v.log }, t2);
+
+      return undefined;
     },
   },
   {
@@ -1074,6 +1078,8 @@ const SCENARIOS: Array<Scenario> = [
         after.every((p) => p < v.threshold),
         after.join(","),
       );
+
+      return undefined;
     },
   },
   {
@@ -1116,6 +1122,8 @@ const SCENARIOS: Array<Scenario> = [
         "",
       );
       check("s3 no one-shot", count(v.log, "one-shot") === 0, "");
+
+      return undefined;
     },
   },
   {
@@ -1160,6 +1168,8 @@ const SCENARIOS: Array<Scenario> = [
         all.some((c) => c.turn === t2),
         shown(all),
       );
+
+      return undefined;
     },
   },
   {
@@ -1211,6 +1221,8 @@ const SCENARIOS: Array<Scenario> = [
           count(v.log, "ran /compact") === 0,
         v.log.join(" | "),
       );
+
+      return undefined;
     },
   },
   {
@@ -1241,6 +1253,8 @@ const SCENARIOS: Array<Scenario> = [
 
       check("s6 one /compact on the CLI", count(v.log, "ran /compact") === 1, v.log.join(" | "));
       check("s6 nothing refused", count(v.log, "refused") === 0, v.log.join(" | "));
+
+      return undefined;
     },
   },
   childScenario(
@@ -1308,6 +1322,8 @@ const SCENARIOS: Array<Scenario> = [
         after.length > 0 && after.every((p) => p < v.threshold),
         after.join(","),
       );
+
+      return undefined;
     },
   },
   {
@@ -1358,6 +1374,8 @@ const SCENARIOS: Array<Scenario> = [
         sent.includes(POEM) && sent.includes(CODEWORD),
         `${sent.length} text blocks sent`,
       );
+
+      return undefined;
     },
   },
 ];
