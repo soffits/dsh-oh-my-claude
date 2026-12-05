@@ -478,7 +478,7 @@ import type {
 } from "./turn.js";
 import { subagentLinkOf } from "./wake-subagent.js";
 import { mcpAllowSettings, mcpPluginIds, withPluginsOff } from "./mcp-allow.js";
-import { subagentLimitsFrom } from "../subagent-hints.js";
+import { subagentIdleMs, subagentLimitsFrom } from "../subagent-hints.js";
 import { loadState } from "./load.js";
 import type { LoadSource } from "./load.js";
 import { lastLine, maskedDetail, Notifier, questionOf } from "./notify.js";
@@ -870,7 +870,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       }
 
       if (!isSpliceEvent(event)) {
-        return;
+        return undefined;
       }
 
       if (event.data?.target === "next-turn") {
@@ -878,13 +878,13 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       }
 
       if (event.data?.target !== "next-step") {
-        return;
+        return undefined;
       }
 
       const proc = this.processes.get(registryKey(this.providerId, sessionId));
 
       if (!proc?.alive) {
-        return;
+        return undefined;
       }
 
       // A relay pending means the CLI is inside a dsh tool: dsh keeps the message and staples it to
@@ -897,7 +897,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
 
       // During dsh's own `/compact` the message stays in dsh's inbox and goes with the next prompt.
       if (proc.compacting || (!toolPending && !proc.busy)) {
-        return;
+        return undefined;
       }
 
       for (const m of event.data?.inserted ?? []) {
@@ -1065,6 +1065,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       if (sessionId) {
         this.publishAsides(sessionId);
       }
+
+      return undefined;
     });
   }
 
@@ -1846,6 +1848,14 @@ export class ClaudeCodeAdapter extends LlmAdapter {
    *  starts many turns at once. */
   publishProcesses(): void {
     hub.coalesce("processes", () => ({ kind: "processes", session: null, data: {} }), 300);
+  }
+
+  /** Tell the session's tabs its Claude context was just compacted, so the context nudge drops the
+   *  figure it read before. dsh's own compaction runs inside a turn (its check before the step),
+   *  when the card cannot read the CLI again, so without this the old figure stayed up until the
+   *  turn ended. */
+  publishCompacted(sessionId: string): void {
+    hub.publish({ kind: "compacted", session: sessionId, data: {} });
   }
 
   /** End one session's process the way the reaper does (kill, drop, forget). Anything not idle is
@@ -6498,6 +6508,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       join(this.stateDir, "resume.log"),
       `reload ${sessionId}: no live instance mounted, left for the next boot`,
     );
+
+    return undefined;
   }
 
   /**
@@ -7873,7 +7885,10 @@ export class ClaudeCodeAdapter extends LlmAdapter {
    *  forget their sessions. Runs before each spawn and on every WATCH_SWEEP_MS tick of `apply`'s
    *  sweep; before #241 it ran only before a spawn, so an idle process lived until another session
    *  started one. A process mid-turn, waiting on a relayed tool, parked for a steer, running a
-   *  background task, or whose CLI wrote turn output within processIdleMs is never idle. */
+   *  background task, or whose CLI wrote turn output within its idle time is never idle. A dsh
+   *  child agent (subagent or team member) gets the minutes set under Settings → Finished
+   *  subagents instead (1 by default, read from `boxHintsSeen`): it is done once idle, and a swarm
+   *  of 20 finished workers held about 6 GB for the full 30 minutes (2026-12-04). */
   reapIdle() {
     const now = Date.now();
 
@@ -7885,17 +7900,42 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       // A background task (a `run_in_background` Bash, a background subagent) runs while the CLI
       // writes nothing, and ending the process ends it. Wrong for a task whose end frame never
       // reached a turn: it holds the process until the spawn cap or a turn clears it.
-      const tasks = this.liveTasksFor(this.ownSessionId(key));
+      const id = this.ownSessionId(key);
+      const tasks = this.liveTasksFor(id);
       const working = tasks.some((t) => t.endedAt === undefined);
+      // `childKinds` is recorded at spawn, so a child dsh has already disposed still counts.
+      const child = this.childKinds.has(id) || this.isSubagentSession(id);
+      const idleMs = child ? subagentIdleMs(this.boxHintsSeen) : this.config.processIdleMs;
 
-      if (!p.alive || (isSettled(p) && !working && now - p.lastUsed > this.config.processIdleMs)) {
+      if (!p.alive || (isSettled(p) && !working && now - p.lastUsed > idleMs)) {
         p.kill();
         this.processes.delete(key);
-        this.noteExitStopped(this.ownSessionId(key));
-        this.forgetSession(this.ownSessionId(key));
+        this.noteExitStopped(id);
+        this.forgetSession(id);
         this.publishProcesses();
       }
     }
+  }
+
+  /** The `refreshBoxHints` read in flight, so a sweep that comes while a slow read is still out
+   *  waits on that one instead of starting another. */
+  private hintsRead: Promise<void> | undefined;
+
+  /** Read the box's hints again into `boxHintsSeen`, so the sweep's reap follows a Settings change
+   *  within one tick rather than at the next turn's `prepare`. One read at a time; rejects when
+   *  the read does. */
+  refreshBoxHints(): Promise<void> {
+    this.hintsRead ??= readHints(join(STATE_DIR, "hints.json"))
+      .then((hints) => {
+        this.boxHintsSeen = hints;
+
+        return undefined;
+      })
+      .finally(() => {
+        this.hintsRead = undefined;
+      });
+
+    return this.hintsRead;
   }
 
   /** Reap the idle, then kill the longest-idle settled processes until a spawn fits under
@@ -8294,6 +8334,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         proc.idleKilled = true;
         proc.idleKilledAfterMs = timeoutMs;
         proc.kill();
+
+        return undefined;
       }, timeoutMs),
     );
 
@@ -8990,7 +9032,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       );
 
       if (!interrupt) {
-        return;
+        return undefined;
       }
 
       // Ask the CLI to stop; it answers with a result and stays alive for the next turn. Kill only
@@ -9009,7 +9051,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       // there the idle watchdog already ends a hung process, and a kill here cost a respawn on
       // every model switch (2026-09-06 21:08: abort kind=none, kill at +5 s, "claude exited 143").
       if (!killAfterGrace(spawnMode)) {
-        return;
+        return undefined;
       }
 
       // `interruptOwed` and not this step's `tr.finished` alone: dsh can close the step before the
@@ -9023,6 +9065,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       }, INTERRUPT_GRACE_MS);
 
       fallback.unref?.();
+
+      return undefined;
     };
 
     options.signal?.addEventListener("abort", onAbort, { once: true });
@@ -9057,6 +9101,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     // The generator below is a plain function, so the adapter is reached through this closure.
     const noteLogin = (r: ResultFrame) => this.noteTurnLogin(options.sessionId, r);
     const publishAsidesFor = () => this.publishAsides(options.sessionId);
+    /** Tell this session's tabs its context was just compacted (`publishCompacted`). */
+    const publishCompacted = () => this.publishCompacted(options.sessionId);
 
     // Bound here: `dispatch` is a plain generator function, so `this` is not the adapter inside it.
     const compactSummary = async (meta: BoundaryMeta | undefined) => {
@@ -9141,6 +9187,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       // the boundary frame lands, or a moment after. Folded under the ✓ line the way dsh's own
       // compaction row expands to its summary.
       if (event.type === "system" && event.subtype === "compact_boundary") {
+        publishCompacted();
         const summary = await compactSummary(event.compact_metadata);
 
         if (summary !== undefined) {
@@ -10155,6 +10202,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
 
     this.noticed.set(sessionId, { level: level + 1, turns: 0 });
     this.injectNotice(agent, fillNotice(fill, level, before));
+
+    return undefined;
   }
 
   /** A model call in a session's turn reported its prompt, `used` tokens: the context as it
@@ -10416,6 +10465,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
 
     if (compacted && !failed) {
       this.compactedSinceRequest.add(sessionId);
+      this.publishCompacted(sessionId);
     }
 
     if (!compacted || failed || signal?.aborted) {
@@ -10629,6 +10679,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       this.log("warn", `verbatim tail ${sessionId}: ${errorText(error)}`);
       await note(`failed: ${errorText(error)}`);
     }
+
+    return undefined;
   }
 
   /** A verbatim tail owed since a compaction inside a turn: kept now, at the next turn's start,

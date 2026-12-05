@@ -6,18 +6,28 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ## [Unreleased]
 
+## [1.7.4] - 2026-12-04
+
+dsh: runs on 0.2.3-alpha.3; built and tested on 0.2.3-alpha.3.
+
 ### Changed
 
+- A finished dsh subagent or team member gives its Claude process back a minute after its last turn, instead of holding it for 30 minutes like a session you work in. Each one keeps its own Claude Code and MCP servers running; on the box this was measured on, that came to about 380 MB each, so 20 finished workers held about 6 GB. Messaged again later, it resumes from its transcript in a few seconds. The minutes are a new field, Settings → Oh My Claude → Finished subagents (1 by default).
+- Starting many subagents at once no longer slows the Sessions tab and the other session lookups: requests that arrive together share one read of dsh's sessions, and a burst of new sessions drops the kept list once more after the last one instead of once per session. With 20 spawned at once the session list took about 205 ms instead of 25 ms.
+- In a Claude session, the dot dsh puts on the session panel's button while background jobs or subagents run takes the Claude look's accent instead of dsh's blue, like the running glyph already does. It follows the working-row colour switch.
 - The Sessions tab, the Restore list and prompt recall in a new session come up faster. Listing transcripts used to read the start of every transcript on each open; it now reads only the ones that changed since the last list, and reads them all in the background 20 seconds after dsh starts, so an open after that is quick even right after a restart. Measured on a box with 2,125 transcripts: the Sessions tab's list in about 20 ms instead of 1.5 s, one project's in a few milliseconds instead of 310 ms.
-- Searching transcripts in the Sessions tab answers in about 15 ms after the first search in a workspace, instead of about 4 seconds every time. A search keeps the searchable text of the transcripts it read, about 1% of their size, and reads again only the ones that changed since; the others are only checked with grep for the word, which across every project on a box with 4.9 GB of transcripts takes about 1.5 s.
+- Searching transcripts in the Sessions tab answers in about 15 ms after the first search in a workspace, instead of about 4 seconds every time, and that holds across dsh restarts. A search keeps the searchable text of the transcripts it read, about 1% of their size, saves it under the plugin's state directory (`search-records.json`, readable by you only) and reads again only the transcripts that changed since; the others are only checked with grep for the word, which across every project on a box with 4.9 GB of transcripts takes about 1.5 s.
 - Settings, files, tasks, status, history and recall requests that name a project or session answer about 90 ms sooner. Each one used to read every dsh session record; that list is now kept until dsh makes a session, or for up to 30 seconds.
 - The Tasks tab's list of earlier subagents opens without reading the session's whole transcript when the session never ran a subagent.
+- A search across every project is complete and quick once the background read after the first one finishes, seconds later. Matches past the 400 a search reads are read in the background after it answers, and a transcript grep found without the word is not grepped again for that word until it changes. Measured over 2,138 transcripts: the first search 10.8 s, one 20 seconds later 134 ms with all 1,438 matches, where it used to take four searches to settle at 175 ms.
+- Server text on a dsh no browser tab has reported a language to reads dsh's settings at most once a second, instead of on every string.
 - A running Claude turn costs the browser far less. The working line's spinner and figures replaced their text nodes on every frame, and Chrome answered each one by restyling the whole chat item; they now change the text in place. At phone speed a running session went from about 8.9 s of work in 10 idle seconds to 4.1 s (3.3 s without the plugin), and typing 60 characters from 9.1 s to 4.0 s (3.1 s without it).
 - Typing in the composer no longer re-reads every prompt the session has sent to colour `ultrathink`, and no longer looks up the speed figure on every keystroke.
 
 ### Fixed
 
-- The context card above the composer goes away once dsh's own compaction of the session has run. dsh runs Claude Code's `/compact` after the turn ends, and the card's one read landed while it ran, when Claude Code still reports the full figure, so the card stayed up over a compacted session until the next turn. It now reads again when that compaction finishes.
+- The working line that stands in above the composer once you scroll up now sits at the same height as dsh's own working line at the bottom of the chat. It was 6px lower, so the line jumped a little each time one replaced the other.
+- The context card above the composer goes away as soon as the session's context is compacted. dsh compacts either after a turn or at the start of the next one, before its first step, and in both cases the card kept the full figure it had read before: after a turn until the next one, and at a turn's start until that turn ended, however long it ran. The plugin now tells the session's tabs when a compaction finishes, and the card drops at once, mid-turn included.
 
 ## [1.7.3] - 2026-12-03
 

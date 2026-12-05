@@ -84,7 +84,7 @@ import { EngineModeCard } from "./engine-card.js";
 import { ShortcutSwitches } from "./shortcut-switches.js";
 import { watchUiParts } from "./ui-parts.js";
 import { takeOverPermission } from "./permission-slot.js";
-import { SubagentLimitsBlock } from "./subagent-limits.js";
+import { SubagentIdleField, SubagentLimitsBlock } from "./subagent-limits.js";
 import { KeeperSwitch } from "./keeper-switch.js";
 import { mountShortcutRows } from "./shortcut-rows.js";
 
@@ -387,6 +387,7 @@ export function apply(ctx: ClientCtx) {
         <ContextSwitch ctx={ctx} />
         <EngineModeCard />
         <SubagentLimitsBlock />
+        <SubagentIdleField />
         <ReturnRecapSwitch />
         <SecondOpinionRow />
         <TestGateRow ctx={ctx} />

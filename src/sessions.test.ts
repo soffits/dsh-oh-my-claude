@@ -1,5 +1,6 @@
 // Offline self-check: node src/sessions.test.js. No CLI, no network.
 import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Row } from "./session-repair.js";
 import { execFileSync } from "node:child_process";
 import {
@@ -44,6 +45,13 @@ import {
 } from "./sessions.js";
 import { listedFileCount, storedHolds } from "./transcript.js";
 import { pathRuns } from "./routes/transcripts.js";
+import {
+  resetSearchCacheLoad,
+  saveSearchCache,
+  searchCache,
+  searchFill,
+  searchSavePending,
+} from "./search-cache.js";
 import { projectDirName } from "./adapter.js";
 import { managedDir } from "./instructions.js";
 import type {
@@ -828,6 +836,35 @@ import type {
     rowsOf(r.hits, { id: "string" }).map((h) => h.id),
     [searched],
     "kept records answer",
+  );
+
+  // A search that read a transcript queues a save; one answered from kept records does not.
+  assert.equal(searchSavePending(), true, "the first search queued a save");
+
+  resetSearchCacheLoad();
+
+  r = await respond("GET", find);
+
+  assert.equal(searchSavePending(), false, "a search from kept records queues none");
+
+  // Saved and read back, as after a dsh restart: the records answer from the file alone.
+  await saveSearchCache();
+
+  searchCache.clear();
+  resetSearchCacheLoad();
+
+  await chmod(searchedPath, 0o000);
+
+  try {
+    r = await respond("GET", find);
+  } finally {
+    await chmod(searchedPath, 0o644);
+  }
+
+  assert.deepEqual(
+    rowsOf(r.hits, { id: "string" }).map((h) => h.id),
+    [searched],
+    "records saved before the restart answer",
   );
 
   // A transcript that grew is read again: the appended record counts.
@@ -3297,6 +3334,103 @@ console.log("sessions ok");
 
   assert.equal(slowLists, 2, "the next one was");
 
+  // Callers that arrive while a build started since the latest forget runs share it: 20 subagents
+  // spawned at once used to run a `list()` for every request in between (2026-12-04). One that
+  // arrives after a newer forget reads again, so it never misses the session that forget was for.
+  let sharedLists = 0;
+  const waiting: Array<() => void> = [];
+
+  /** Let every `list()` waiting on the gate answer. */
+  const open = () => {
+    for (const done of waiting.splice(0)) {
+      done();
+    }
+  };
+
+  const gated = {
+    ...store,
+    list: async (): Promise<typeof stored> => {
+      sharedLists += 1;
+      await new Promise<void>((done) => {
+        waiting.push(done);
+      });
+
+      return [...stored];
+    },
+  };
+
+  const first = cachedSessionList(gated);
+  const second = cachedSessionList(gated);
+
+  open();
+  await Promise.all([first, second]);
+  assert.equal(sharedLists, 1, "two callers during one build share its list()");
+
+  forgetSessionList(gated);
+  const early = cachedSessionList(gated);
+
+  forgetSessionList(gated);
+  const late = cachedSessionList(gated);
+
+  open();
+  await Promise.all([early, late]);
+  assert.equal(sharedLists, 3, "a caller after a newer forget does not share the older build");
+
+  // A caller that shares a build which lacks what it asks about reads again, and counts forgets
+  // after its wait: a session made during the wait must not leave that read unkept, or the next
+  // lookup reads every session once more.
+  forgetSessionList(gated);
+  const lacking = knownCwd("/work/late", gated);
+  const sharing = knownCwd("/work/late", gated);
+
+  forgetSessionList(gated);
+  open();
+  assert.equal(await lacking, null, "the shared build predates the session");
+  stored.push(header("s9", "/work/late"));
+  await new Promise<void>((done) => {
+    setImmediate(done);
+  });
+  open();
+  assert.equal(await sharing, "/work/late", "the sharer read again and found the new session");
+
+  const before9 = sharedLists;
+
+  const again = knownCwd("/work/late", gated);
+
+  await new Promise<void>((done) => {
+    setImmediate(done);
+  });
+  open();
+  assert.equal(await again, "/work/late");
+  assert.equal(sharedLists, before9, "and its read was kept");
+
+  // A shared read that fails fails its builder only: a joiner reads for itself.
+  let flakyLists = 0;
+  let fail: () => void = () => {};
+
+  const flaky = {
+    ...store,
+    list: async (): Promise<typeof stored> => {
+      flakyLists += 1;
+
+      if (flakyLists === 1) {
+        await new Promise<void>((_, reject) => {
+          fail = () => reject(new Error("store busy"));
+        });
+      }
+
+      return [...stored];
+    },
+  };
+
+  const builder = cachedSessionList(flaky);
+  const joiner = cachedSessionList(flaky);
+
+  fail();
+  await assert.rejects(builder, /store busy/);
+  assert.equal((await joiner).length > 0, true, "the joiner got its own answer");
+  assert.equal(flakyLists, 2);
+
   await assert.rejects(cachedSessionList(broken), /store down/);
   assert.equal(await knownCwd("/work/c", broken), null, "a failed list refuses the cwd");
   assert.equal(await knownCwd("/work/c", store), "/work/c", "the working store is unaffected");
@@ -3374,6 +3508,34 @@ console.log("sessions ok");
   created[0]?.();
 
   assert.equal(await owner(), tid, "session/created drops the kept list");
+
+  // The later drop (in case dsh announced the session before its log was on disk) is one timer a
+  // burst pushes back, not one per session: a drop 2 s after the first of two sessions 1 s apart
+  // would make the next request read every session again while the second's is still to come.
+  // The fake store's `list()` maps over `persisted` once per read.
+  let reads = 0;
+  const map = persisted.map.bind(persisted);
+
+  persisted.map = <U>(
+    fn: (row: (typeof persisted)[number], i: number, all: typeof persisted) => U,
+  ) => {
+    reads += 1;
+
+    return map(fn);
+  };
+
+  created[0]?.();
+  await owner();
+  await sleep(1000);
+  created[0]?.();
+  await owner();
+  assert.equal(reads, 2, "each new session drops the list at once");
+  await sleep(1300);
+  await owner();
+  assert.equal(reads, 2, "2.3 s after the first, 1.3 s after the second, the kept list answers");
+  await sleep(1500);
+  await owner();
+  assert.equal(reads, 3, "2 s after the last, it is read once more");
   console.log("owned list follows session/created ok");
 }
 
@@ -3424,13 +3586,18 @@ console.log("sessions ok");
 
   const { send } = await serveRoutes(routes.handler);
 
+  // How many transcripts the last search grepped.
+  let grepped = -1;
+
   /** The hits for `q` in the workspace, as [id, count] pairs in answer order. */
   const hitsFor = async (q: string): Promise<Array<[string, number]>> => {
     const url = `/dsh-oh-my-claude/search?q=${q}&cwd=${encodeURIComponent(cwd)}`;
 
-    const body: { hits: Array<{ id: string; count: number }> } = JSON.parse(
+    const body: { hits: Array<{ id: string; count: number }>; grepped: number } = JSON.parse(
       (await send("GET", url)).text,
     );
+
+    grepped = body.grepped;
 
     return body.hits.map((h) => [h.id, h.count]);
   };
@@ -3440,6 +3607,12 @@ console.log("sessions ok");
     [dup, 1],
     [older, 1],
   ]);
+
+  assert.equal(grepped, 4, "every transcript grepped the first time");
+
+  await hitsFor("wombat");
+
+  assert.equal(grepped, 0, "a repeat greps neither the read ones nor the one without the word");
 
   await appendFile(join(dirA, `${dup}.jsonl`), `\n${said("wombat again", "2026-12-02T00:00:00Z")}`);
 
@@ -3452,6 +3625,30 @@ console.log("sessions ok");
     ],
     "the copy that grew is read again, though its twin did not change",
   );
+
+  assert.equal(grepped, 1, "only the copy that changed is grepped again");
+
+  // A grep that could not read every file (exit 2, here an unreadable transcript) proves nothing
+  // about the files it did not list, so a repeat greps them again rather than skipping them. Root
+  // and Windows read a mode-000 file anyway, so there the grep cannot be made to fail this way.
+  if (process.getuid?.() !== 0 && process.platform !== "win32") {
+    const locked = join(dirB, "99999999-0000-4000-8000-000000000001.jsonl");
+
+    await writeFile(locked, said("nothing to see", "2026-12-01T00:00:00Z"));
+
+    await hitsFor("wombat");
+
+    await chmod(locked, 0o000);
+
+    try {
+      await hitsFor("platypus");
+      await hitsFor("platypus");
+    } finally {
+      await chmod(locked, 0o644);
+    }
+
+    assert.ok(grepped > 0, "a grep that failed on a file marked nothing absent");
+  }
 
   console.log("search by path, newest first ok");
 }
@@ -3561,5 +3758,16 @@ console.log("sessions ok");
   const body: { hits: Array<{ id: string }> } = JSON.parse((await send("GET", url)).text);
 
   assert.equal(body.hits[0]?.id, newest, "the newest match was read and leads");
+
+  // The one match past the cap is read in the background; the next search answers from memory.
+  await searchFill();
+
+  const again: { scanned: number; grepped: number } = JSON.parse((await send("GET", url)).text);
+
+  assert.deepEqual(
+    [again.scanned, again.grepped],
+    [401, 0],
+    "every match kept after the fill, none grepped",
+  );
   console.log("search reads the newest first ok");
 }
