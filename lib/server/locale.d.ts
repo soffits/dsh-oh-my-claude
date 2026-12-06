@@ -149,6 +149,7 @@ declare const EN: {
     readonly processNotRunning: "The Claude Code process for this session is not running. Send the message again to start a new one.";
     readonly processNoTurnState: "The Claude Code process for this session lost its turn state. Send the message again.";
     readonly compactAfterTurn: "Claude Code is mid-turn. It compacts this session with its own /compact as soon as the turn ends.";
+    readonly compactNextTurn: "Claude Code is mid-turn, so nothing can be compacted now. Carry on with the turn: this session compacts with Claude Code's own /compact when its next turn starts.";
     readonly compactAlreadyDone: "Claude Code already compacted this session. dsh's figure updates after the next request.";
     readonly compactTyped: "The /compact you typed runs in Claude Code this turn.";
     readonly memoryWaitTimeout: "Claude Code was not started: the box has {free} MB of free memory, and starting it (counted at {child} MB) would leave less than the {reserve} MB reserve. That did not change in {min} min. Close other sessions or programs and send the message again, or lower the numbers under Settings → Oh My Claude → Memory.";

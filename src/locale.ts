@@ -205,6 +205,8 @@ const EN = {
     "The Claude Code process for this session lost its turn state. Send the message again.",
   compactAfterTurn:
     "Claude Code is mid-turn. It compacts this session with its own /compact as soon as the turn ends.",
+  compactNextTurn:
+    "Claude Code is mid-turn, so nothing can be compacted now. Carry on with the turn: this session compacts with Claude Code's own /compact when its next turn starts.",
   compactAlreadyDone:
     "Claude Code already compacted this session. dsh's figure updates after the next request.",
   compactTyped: "The /compact you typed runs in Claude Code this turn.",
@@ -388,6 +390,8 @@ const ZH = {
   processNotRunning: "此会话的 Claude Code 进程未在运行。请重新发送消息以启动新进程。",
   processNoTurnState: "此会话的 Claude Code 进程丢失了本轮状态。请重新发送消息。",
   compactAfterTurn: "Claude Code 正在处理这一轮。这一轮结束后，它会用自己的 /compact 压缩此会话。",
+  compactNextTurn:
+    "Claude Code 正在处理这一轮，现在无法压缩。请继续这一轮：下一轮开始时，它会用自己的 /compact 压缩此会话。",
   compactAlreadyDone: "Claude Code 已经压缩过此会话。dsh 的用量会在下一次请求后更新。",
   compactTyped: "你输入的 /compact 会在这一轮由 Claude Code 执行。",
   memoryWaitTimeout:

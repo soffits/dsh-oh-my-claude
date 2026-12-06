@@ -37,6 +37,7 @@ const facts = (o: Partial<CompactionFacts> = {}): CompactionFacts => ({
   mirrored: false,
   reachable: true,
   midTurn: false,
+  subagent: false,
   justCompacted: false,
   switchPending: false,
   ...o,
@@ -70,6 +71,35 @@ assert.deepEqual(
 assert.equal(refusal({ midTurn: true })?.owe, true, "mid-turn: refused, compacted once idle");
 
 assert.match(refusal({ midTurn: true })?.why ?? "", /mid-turn/);
+
+assert.equal(refusal({ midTurn: true })?.say, "compactAfterTurn");
+
+{
+  const child = refusal({ midTurn: true, subagent: true });
+
+  assert.equal(child?.owe, false, "a child agent is settled when idle: nothing is owed");
+  assert.equal(child?.say, "compactNextTurn", "and its refusal names the turn that compacts it");
+  assert.match(child?.why ?? "", /mid-turn.*next turn starts/);
+}
+
+assert.deepEqual(
+  refusal({ justCompacted: true, midTurn: true, subagent: true }),
+  refusal({ justCompacted: true, midTurn: true }),
+  "a compaction the CLI already made reads the same for a child agent",
+);
+
+assert.deepEqual(compactionRoute(facts({ subagent: true })), { kind: "cli" }, "idle: compacted");
+
+assert.deepEqual(
+  compactionRoute(facts({ subagent: true, midTurn: true, pending: "S" })),
+  { kind: "reuse", summary: "S" },
+  "a pending summary serves a child agent mid-turn",
+);
+
+assert.deepEqual(compactionRoute(facts({ subagent: true, midTurn: true, switchPending: true })), {
+  kind: "fallback",
+  why: "model switch pending",
+});
 
 assert.equal(refusal({ justCompacted: true })?.owe, false, "already compacted: nothing is owed");
 
@@ -335,12 +365,18 @@ const boundary: ClaudeEvent = {
 }
 
 // A compaction the CLI reports failed, or one that never reached a boundary, is no summary.
-const unfinished: Array<Array<ClaudeEvent>> = [
-  [{ type: "system", subtype: "status", status: null, compact_result: "failed" }],
-  [{ type: "assistant", message: { content: [] } }],
+const unfinished: Array<[Array<ClaudeEvent>, string]> = [
+  [
+    [{ type: "system", subtype: "status", status: null, compact_result: "failed" }],
+    "Claude Code reported the compaction failed",
+  ],
+  [
+    [{ type: "assistant", message: { content: [] } }],
+    "Claude Code ended the command without a compaction",
+  ],
 ];
 
-for (const events of unfinished) {
+for (const [events, why] of unfinished) {
   const a = adapterWith();
   const { proc } = cliAnswering(events);
   a.processes.set(registryKey(a.providerId, "s1"), proc);
@@ -360,6 +396,44 @@ for (const events of unfinished) {
 
   assert.equal(proc.busy, false);
   assert.ok(!told.includes("compacted"), "no compaction, no word to the tabs");
+
+  assert.match(
+    (await logLine(/compaction s1: one-shot, no summary from \/compact on the CLI: Claude Code/)) ??
+      "",
+    new RegExp(`: ${why}$`),
+    "the log says what happened, not only that there is no summary",
+  );
+}
+
+// The boundary came but the summary is not in the transcript.
+{
+  const a = adapterWith();
+  const { proc } = cliAnswering([boundary]);
+  a.processes.set(registryKey(a.providerId, "s1"), proc);
+  a.compactSummary = async () => undefined;
+  a.retainTail = async () => {};
+
+  assert.equal(await a.compactionFromCli("s1"), undefined);
+
+  assert.match(
+    (await logLine(
+      /compaction s1: one-shot, no summary .*its summary is not in the transcript$/,
+    )) ?? "",
+    /Claude Code compacted, but/,
+  );
+}
+
+// A CLI that is gone, or takes no input, is no summary either, and says so.
+{
+  const a = adapterWith();
+  a.revive = async () => undefined;
+  assert.deepEqual(await a.compactOnCli("s1"), { why: "no live Claude Code to run it on" });
+
+  const closed = adapterWith();
+  const { proc } = cliAnswering([boundary], { write: () => false });
+  closed.processes.set(registryKey(closed.providerId, "s1"), proc);
+  assert.deepEqual(await closed.compactOnCli("s1"), { why: "Claude Code took no input" });
+  assert.equal(proc.busy, false);
 }
 
 // A CLI mid-turn is left alone: the request is refused and owed until the session is idle.
@@ -447,6 +521,44 @@ assert.match(await resumeLog(), /compaction s1: refused, owed until idle: Claude
   assert.equal(a.owedCompactions.has("s1"), false);
 }
 
+// What a child agent is told names the turn that compacts it and says to carry on, in the person's
+// language, and says it the same way every time dsh asks again while the turn runs on: the log
+// never reads as owed, nothing is scheduled, and no ask changes the answer.
+{
+  const a = adapterWith({ sessions: sessionsWith({ origin: "subagent" }) });
+  const { proc, written } = cliAnswering([boundary], { busy: true });
+  a.processes.set(registryKey(a.providerId, "s1"), proc);
+
+  for (let ask = 0; ask < 31; ask++) {
+    await assert.rejects(
+      a.compactionFromCli("s1"),
+      /mid-turn, so nothing can be compacted now\. Carry on with the turn: .* its next turn starts\./,
+    );
+  }
+
+  assert.deepEqual(written, [], "the CLI is left alone");
+  assert.equal(a.owedCompactions.size, 0);
+  assert.equal(a.syncingCompactions.size, 0);
+
+  assert.doesNotMatch(
+    await resumeLog(),
+    /compaction s1: refused, owed until idle: Claude Code is mid-turn; this subagent/,
+  );
+
+  assert.match(
+    (await logLine(/compaction s1: refused: Claude Code is mid-turn; this subagent/)) ?? "",
+    /refused: Claude Code is mid-turn; this subagent's session compacts with Claude Code's own \/compact when its next turn starts$/,
+  );
+
+  setClientLocale("zh");
+
+  try {
+    await assert.rejects(a.compactionFromCli("s1"), /请继续这一轮：下一轮开始时/);
+  } finally {
+    setClientLocale(undefined);
+  }
+}
+
 // A Claude session that never finished a turn has nothing to compact and gets no prompt.
 {
   const a = adapterWith();
@@ -461,6 +573,11 @@ assert.match(await resumeLog(), /compaction s1: refused, owed until idle: Claude
   assert.equal(await a.compactionFromCli("s1"), undefined);
   assert.deepEqual(written, []);
   assert.equal(killed(), false, "a process that was already running is not this call's to end");
+
+  assert.match(
+    (await logLine(/compaction s1: one-shot, no summary .*has not finished a turn yet$/)) ?? "",
+    /\/compact on the CLI: the Claude session has not finished a turn yet$/,
+  );
 }
 
 // stream(): a compaction request answered from the pending summary, as plain text.
@@ -731,7 +848,10 @@ for (const mode of ["relay", "steer", "prompt"] as const) {
   });
 
   a.revive = async () => proc;
-  assert.equal(await a.compactOnCli("s1"), undefined);
+  assert.deepEqual(await a.compactOnCli("s1"), {
+    why: "Claude Code holds output of a turn it started itself, unread",
+  });
+
   assert.equal(wrote, 0, "nothing written behind the CLI's own turn");
 }
 
@@ -1073,6 +1193,30 @@ const ask = (keep: string): CompactRequest => ({ keep, tail: "normal" });
   await child.requestCompaction(asAgent, ask("y"));
   await child.onAgentIdle(asAgent);
   assert.equal(child.requestedCompactions.size, 0, "its turn ended: nothing left to carry it");
+
+  // A worker dsh resumes after a restart: the adapter holds nothing of it (no live agent, no child
+  // on record), only the session's header, and that settles the `compact` tool (its text is stored,
+  // nothing is scheduled) and dsh's own compaction request (refused, owed nothing, and told so).
+  const resumed = adapterWith({
+    agents: { get: () => agent },
+    sessions: sessionsWith({ origin: "subagent" }),
+    services: { compaction: { config: { thresholdRatio: 0.6 }, compactNow: async () => null } },
+  });
+
+  const midTurn = cliAnswering([boundary], { busy: true });
+  resumed.processes.set(registryKey(resumed.providerId, "s1"), midTurn.proc);
+  assert.equal(resumed.childKinds.size, 0);
+  assert.equal(resumed.isSubagentSession("s1"), true);
+  assert.match(await resumed.requestCompaction(asAgent, ask("next: run the tests")), /^Stored\./);
+  assert.equal(resumed.requestedCompactions.get("s1")?.keep, "next: run the tests");
+  assert.equal(resumed.syncingCompactions.size, 0, "nothing is scheduled for it");
+  await assert.rejects(resumed.compactionFromCli("s1"), /Carry on with the turn/);
+  assert.equal(resumed.owedCompactions.has("s1"), false);
+  assert.deepEqual(midTurn.written, [], "its CLI is left alone");
+  assert.match(
+    (await logLine(/compaction s1: keep stored by a subagent/)) ?? "",
+    /, 19 chars to keep$/,
+  );
 }
 
 // On a Claude route the kept text also reaches Claude Code's `/compact` instructions.

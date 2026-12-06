@@ -352,6 +352,7 @@ import {
   cliMidTurn,
   compactionRoute,
 } from "./cli-compaction.js";
+import type { CliCompaction } from "./cli-compaction.js";
 import { claudeCommandText, skillContent } from "./skill-line.js";
 import {
   claudeSessionExists,
@@ -9883,6 +9884,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       mirrored: this.terminalSync,
       reachable: live?.alive === true || this.lastTurnOptions.has(sessionId),
       midTurn: live?.alive === true && cliMidTurn(live),
+      subagent: this.isSubagentSession(sessionId),
       justCompacted: this.compactedSinceRequest.has(sessionId),
       switchPending: this.modelSwitchPending(sessionId),
     });
@@ -9909,10 +9911,9 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     }
 
     if (route.kind === "refuse") {
-      const owed = route.owe && !this.isSubagentSession(sessionId);
-      await note(`refused${owed ? ", owed until idle" : ""}: ${route.why}`);
+      await note(`refused${route.owe ? ", owed until idle" : ""}: ${route.why}`);
 
-      if (owed) {
+      if (route.owe) {
         this.owedCompactions.add(sessionId);
         void this.syncCompaction(sessionId);
       }
@@ -9922,16 +9923,17 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     }
 
     const startedAt = Date.now();
-    const summary = await this.compactOnCli(sessionId, signal);
+    const outcome = await this.compactOnCli(sessionId, signal);
+
     await note(
       signal?.aborted
         ? "aborted while /compact ran on the CLI"
-        : summary === undefined
-          ? "one-shot, /compact on the CLI gave no summary"
+        : "why" in outcome
+          ? `one-shot, no summary from /compact on the CLI: ${outcome.why}`
           : `ran /compact on the CLI in ${Date.now() - startedAt} ms`,
     );
 
-    return summary;
+    return "summary" in outcome ? outcome.summary : undefined;
   }
 
   /** The compaction service dsh runs for this session. dsh's web and desktop profiles mount one
@@ -10361,15 +10363,23 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   }
 
   /** Run `/compact` on the session's idle Claude Code, started on the last turn's spec when it is
-   *  not running, and read back its summary. Undefined when the CLI could not or did not compact. */
-  async compactOnCli(sessionId: string, signal?: AbortSignal): Promise<string | undefined> {
+   *  not running, and read back its summary. When the CLI could not or did not compact, it says why. */
+  async compactOnCli(sessionId: string, signal?: AbortSignal): Promise<CliCompaction> {
     const held = this.processFor(sessionId);
     const proc = await this.revive(sessionId);
 
     // A turn the CLI started on its own (a background task finished) leaves output queued with no
     // dsh turn reading it; `/compact` would queue behind it and this loop would eat that turn.
-    if (!proc?.alive || cliMidTurn(proc) || proc.hasTurnOutput()) {
-      return undefined;
+    if (!proc?.alive) {
+      return { why: "no live Claude Code to run it on" };
+    }
+
+    if (cliMidTurn(proc)) {
+      return { why: "Claude Code is mid-turn" };
+    }
+
+    if (proc.hasTurnOutput()) {
+      return { why: "Claude Code holds output of a turn it started itself, unread" };
     }
 
     const { cwd, sessionId: claudeId } = proc.spec;
@@ -10386,7 +10396,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         proc.kill();
       }
 
-      return undefined;
+      return { why: "the Claude session has not finished a turn yet" };
     }
 
     const where = { cwd, claudeId };
@@ -10430,7 +10440,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       const command = `/compact ${summaryInstructions(instructions, keepInstructions(keep))}`;
 
       if (!proc.write(buildInput(command, []))) {
-        return undefined;
+        return { why: "Claude Code took no input" };
       }
 
       this.armIdle(idleKey, proc, false);
@@ -10468,8 +10478,16 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       this.publishCompacted(sessionId);
     }
 
-    if (!compacted || failed || signal?.aborted) {
-      return undefined;
+    if (signal?.aborted) {
+      return { why: "aborted" };
+    }
+
+    if (failed) {
+      return { why: "Claude Code reported the compaction failed" };
+    }
+
+    if (!compacted) {
+      return { why: "Claude Code ended the command without a compaction" };
     }
 
     const summary = await this.compactSummary(cwd, claudeId, preTokens);
@@ -10486,7 +10504,9 @@ export class ClaudeCodeAdapter extends LlmAdapter {
 
     await this.retainTail(sessionId, { ...where, budget }, proc);
 
-    return summary;
+    return summary === undefined
+      ? { why: "Claude Code compacted, but its summary is not in the transcript" }
+      : { summary };
   }
 
   /** Where a turn's Claude Code should compact on its own, in percent of its window: dsh's
