@@ -6,6 +6,11 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ## [Unreleased]
 
+### Fixed
+
+- What dsh's compaction is told when a subagent or team member's Claude Code is mid-turn no longer promises a compaction "as soon as the turn ends", which never comes for a child agent (it is compacted when its next turn starts). It says that, and to carry on with the turn; the log line no longer reads as owed.
+- When `/compact` on a session's CLI gives dsh no summary, `resume.log` now says why (no live Claude Code, a turn in flight, output of a turn it started itself, a session that has not finished a turn, no input, a reported failure, no boundary, no summary in the transcript) instead of "gave no summary" for every case.
+
 ## [1.7.4] - 2026-12-04
 
 dsh: runs on 0.2.3-alpha.3; built and tested on 0.2.3-alpha.3.

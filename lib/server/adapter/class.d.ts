@@ -27,6 +27,7 @@ import type { CustomModel } from "./config.js";
 import type { Route } from "./routing.js";
 import type { Continuation, ControlledProcess, ControlRequestEvent } from "./types.js";
 import type { AsideEntry, AsidesReply, AwaitingRow, ControlReply, ContextUsageReply, Decision, HeldSteer, HoldReply, IdleReply, LoginNeed, LiveTurnReply, McpAuthReply, McpStatusReply, PermissionModeInfo, PermissionModeReply, PermissionModeState, PermissionReadoutReply, RewindReply, SessionOptions, SkillDoctorReply, SteerCardState, SteerEditReply, WorkspaceDiffReply } from "./types.js";
+import type { CliCompaction } from "./cli-compaction.js";
 import type { MirrorQueue, StreamState, TranscriptWatch } from "./transcript-watch.js";
 import type { LoadedImage, LooseMessage, NativeCopies } from "./prompt.js";
 import { CommandRows } from "./lane.js";
@@ -1771,8 +1772,8 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
         sessionId: string | null;
     } | undefined): Promise<boolean>;
     /** Run `/compact` on the session's idle Claude Code, started on the last turn's spec when it is
-     *  not running, and read back its summary. Undefined when the CLI could not or did not compact. */
-    compactOnCli(sessionId: string, signal?: AbortSignal): Promise<string | undefined>;
+     *  not running, and read back its summary. When the CLI could not or did not compact, it says why. */
+    compactOnCli(sessionId: string, signal?: AbortSignal): Promise<CliCompaction>;
     /** Where a turn's Claude Code should compact on its own, in percent of its window: dsh's
      *  threshold for this session's route (`cliCompactPct`). Undefined with `cliCompaction` off,
      *  whose sessions dsh summarizes by itself, and when the window or the service is not known. */

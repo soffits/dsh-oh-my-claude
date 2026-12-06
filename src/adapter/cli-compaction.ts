@@ -10,8 +10,16 @@
 export type CompactionRoute =
   | { kind: "reuse"; summary: string }
   | { kind: "cli" }
-  | { kind: "refuse"; why: string; owe: boolean; say: "compactAlreadyDone" | "compactAfterTurn" }
+  | {
+      kind: "refuse";
+      why: string;
+      owe: boolean;
+      say: "compactAlreadyDone" | "compactAfterTurn" | "compactNextTurn";
+    }
   | { kind: "fallback"; why: string };
+
+/** What running `/compact` on the session's CLI came to: its summary, or why there is none. */
+export type CliCompaction = { summary: string } | { why: string };
 
 export type CompactionFacts = {
   enabled: boolean;
@@ -28,6 +36,9 @@ export type CompactionFacts = {
   /** Claude Code is inside a turn: running, or held on relayed tool calls or a steer. A `/compact`
    *  written now would queue behind that turn. */
   midTurn: boolean;
+  /** A dsh child agent (a subagent or team member): dsh settles it the moment it is idle and its
+   *  parent waits on that, so nothing is compacted for it then; its next turn's start does. */
+  subagent: boolean;
   /** The CLI compacted since its last request. dsh still prices the prompt that request reported
    *  until the next one reports, so it asks again for a compaction that already happened. */
   justCompacted: boolean;
@@ -145,6 +156,15 @@ export function compactionRoute(facts: CompactionFacts): CompactionRoute {
       kind: "refuse",
       why: "Claude Code compacted this session already; dsh's figure catches up after the next request",
       say: "compactAlreadyDone",
+      owe: false,
+    };
+  }
+
+  if (facts.midTurn && facts.subagent) {
+    return {
+      kind: "refuse",
+      why: "Claude Code is mid-turn; this subagent's session compacts with Claude Code's own /compact when its next turn starts",
+      say: "compactNextTurn",
       owe: false,
     };
   }

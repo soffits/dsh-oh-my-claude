@@ -248,7 +248,8 @@ try {
 
   const a = new ClaudeCodeAdapter(ctx, Config({}));
   a.processes.set(registryKey(a.providerId, "s1"), bridge);
-  const summary = await a.compactOnCli("s1");
+  const outcome = await a.compactOnCli("s1");
+  const summary = "summary" in outcome ? outcome.summary : undefined;
   console.log(`   summary: ${(summary ?? "").replaceAll(/\s+/g, " ").slice(0, 120)}…`);
   check(
     "/compact told what to leave out",
