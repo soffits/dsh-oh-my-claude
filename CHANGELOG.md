@@ -6,6 +6,10 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ## [Unreleased]
 
+## [1.7.5] - 2026-12-07
+
+dsh: runs on 0.2.3-alpha.3 through 0.2.3-alpha.4; built and tested on 0.2.3-alpha.4.
+
 ### Fixed
 
 - What dsh's compaction is told when a subagent or team member's Claude Code is mid-turn no longer promises a compaction "as soon as the turn ends", which never comes for a child agent (it is compacted when its next turn starts). It says that, and to carry on with the turn; the log line no longer reads as owed.
