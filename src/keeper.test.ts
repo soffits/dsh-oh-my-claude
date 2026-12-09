@@ -41,6 +41,16 @@ const lines = (r: NodeJS.ReadableStream) => {
 
 const wait = (ms: number) => sleep(ms);
 
+/** Poll `check` every 50 ms for up to 5 s: a loaded box can take seconds to start a keeper. The
+ *  assertion after each call still decides; this only stops a fixed wait from guessing too short. */
+const until = async (check: () => boolean) => {
+  const end = Date.now() + 5000;
+
+  while (!check() && Date.now() < end) {
+    await wait(50);
+  }
+};
+
 let launched: ReadonlyArray<string> = [];
 
 const h1 = await spawnKeeper(
@@ -69,7 +79,7 @@ const out1 = lines(h1.stdout);
 
 h1.stdin.write("a\n");
 
-await wait(500);
+await until(() => out1.length >= 2);
 
 assert.deepEqual(out1, ["echo:a", "late:a"], "attached client sees both lines");
 
@@ -90,12 +100,12 @@ assert.equal(info.sessionId, "s-test");
 // A second attach replaces the first (what a restarted dsh does) and gets what came after.
 h1.stdin.write("b\n");
 
-await wait(50);
+await until(() => out1.includes("echo:b"));
 
 const h2 = await attachKeeper(dir, 2000);
 const out2 = lines(h2.stdout);
 
-await wait(500);
+await until(() => out2.includes("late:b"));
 
 assert.ok(out2.includes("late:b"), `second client received the late line: ${JSON.stringify(out2)}`);
 
@@ -105,7 +115,7 @@ const exit = await h2.done;
 
 assert.equal(exit.exitCode, 3, "exit code reaches the attached client");
 
-await wait(100);
+await until(() => readKeeperInfo(dir)?.exit?.code === 3);
 
 assert.equal(readKeeperInfo(dir)?.exit?.code, 3, "exit recorded in keeper.json");
 
@@ -127,7 +137,18 @@ await spawnKeeper(
   },
 );
 
-await wait(100);
+/** How many clients keeper.log has seen attach so far; 0 before the log exists. */
+const attaches = () => {
+  try {
+    return readFileSync(join(logDir, "keeper.log"), "utf8").split("attach buffered=").length - 1;
+  } catch {
+    return 0;
+  }
+};
+
+// spawnKeeper's own client attaches on its own time; the raw socket must come after it, or that
+// late attach displaces the raw socket instead.
+await until(() => attaches() >= 1);
 
 // Attach with a raw socket so we can explicitly close it and trigger the detach log.
 const net = await import("node:net");
@@ -139,11 +160,11 @@ await new Promise<void>((resolve) => {
 
 sock.write(`${JSON.stringify({ t: "hello" })}\n`);
 
-await wait(50);
+await until(() => attaches() >= 2);
 
 sock.end();
 
-await wait(100);
+await until(() => readFileSync(join(logDir, "keeper.log"), "utf8").includes("detach buffered="));
 
 const logContent = readFileSync(join(logDir, "keeper.log"), "utf8");
 
@@ -187,7 +208,7 @@ h4.terminate();
 
 await h4.done;
 
-await wait(100);
+await until(() => readKeeperInfo(logDir2)?.endedBy === "client");
 
 const info4 = readKeeperInfo(logDir2);
 
@@ -224,15 +245,6 @@ const fresh = await spawnInto(raceDir);
 const freshOut = lines(fresh.stdout);
 
 fresh.stdin.write("c\n");
-
-/** Poll `check` every 50 ms for up to 5 s: a loaded box can take seconds to start a keeper. */
-const until = async (check: () => boolean) => {
-  const end = Date.now() + 5000;
-
-  while (!check() && Date.now() < end) {
-    await wait(50);
-  }
-};
 
 await until(() => freshOut.includes("echo:c"));
 
@@ -303,13 +315,44 @@ for (const h of [h1, h2]) {
 
 await Promise.race([h1.done, wait(3000)]);
 
+// A `claude` that cannot start (not installed, moved) exits -1 with no output; the keeper sends the
+// spawn error as a stderr line first, so the turn names the cause instead of "no output".
+const missingDir = tempDir("omc-keeper-missing-");
+
+const hm = await spawnKeeper(
+  missingDir,
+  {
+    command: join(missingDir, "no-such-claude"),
+    args: [],
+    cwd: missingDir,
+    env: { PATH: process.env.PATH ?? "" },
+    sessionId: "s-missing",
+  },
+  (argv) => {
+    const c = spawn(argv[0]!, argv.slice(1), { detached: true, stdio: "ignore" });
+    c.unref();
+  },
+);
+
+const errMissing = lines(hm.stderr);
+const exitMissing = await hm.done;
+
+await wait(50);
+
+assert.equal(exitMissing.exitCode, -1, "a spawn failure reads as exit -1");
+
+assert.ok(
+  errMissing.some((l) => l.includes("ENOENT")),
+  `the spawn error reaches stderr: ${JSON.stringify(errMissing)}`,
+);
+
 // And prove it. A keeper survives its child by 3 s so an attached client can read the exit, so
 // poll rather than assert once. Without this the leak above was invisible: the suite passed
 // green while every run left a keeper and a `claude` behind for the box to accumulate.
 const pids = [
   oldPid,
   old2Pid,
-  ...[dir, logDir, logDir2, raceDir, raceDir2].map((d) => readKeeperInfo(d)?.pid),
+  ...[dir, logDir, logDir2, raceDir, raceDir2, missingDir].map((d) => readKeeperInfo(d)?.pid),
 ].filter((p): p is number => typeof p === "number");
 
 const deadline = Date.now() + 8000;

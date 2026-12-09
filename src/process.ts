@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   writeFileSync,
@@ -29,6 +30,7 @@ import { SOCKET_PATH_MAX, keeperSocketPath } from "./keeper-socket.js";
 import { isWebUrl } from "./web-url.js";
 import { isJsonValue, isRec } from "./decode.js";
 import { SLICE_NAME } from "./subagent-hints.js";
+import { ScheduleHolds } from "./schedule-hold.js";
 
 export type { JsonValue } from "./dsh.js";
 
@@ -177,9 +179,26 @@ export function childEnv(base: NodeJS.ProcessEnv, override?: Record<string, stri
 }
 
 /** Where Claude Code's installers put `claude` (the native installer, the old local install, Homebrew,
- *  npm and bun globals, Volta). An app started from the macOS Dock or Finder, DSH Desktop among
- *  them, gets a PATH of `/usr/bin:/bin:/usr/sbin:/sbin`, which holds none of these. */
-export function claudeDirs(home = homedir()): Array<string> {
+ *  npm and bun globals, Volta), and where the usual node managers keep a global `claude`. An app
+ *  started from the macOS Dock or Finder, DSH Desktop among them, gets a PATH of
+ *  `/usr/bin:/bin:/usr/sbin:/sbin`, and a dsh run as a service gets no shell profile, so neither
+ *  holds any of these. The manager folders are each tool's documented default:
+ *  - pnpm global bin, `PNPM_HOME`: `~/.local/share/pnpm`, `~/Library/pnpm` on macOS,
+ *    `%LOCALAPPDATA%\pnpm` on Windows (https://pnpm.io/npmrc#global-bin-dir).
+ *  - mise shims: `~/.local/share/mise/shims` (https://mise.jdx.dev/dev-tools/shims.html).
+ *  - asdf shims: `~/.asdf/shims` (https://asdf-vm.com/guide/getting-started.html).
+ *  - fnm default version: `<fnm dir>/aliases/default/bin`, the dir being `~/.local/share/fnm`,
+ *    the older `~/.fnm`, or on macOS `~/Library/Application Support/fnm` (fnm's
+ *    src/directories.rs and src/config.rs).
+ *  - nvm: `~/.nvm/versions/node/<version>/bin` (https://github.com/nvm-sh/nvm), newest first.
+ *    nvm keeps no fixed bin folder, so this one needs a directory read; `list` stands in for it. */
+export function claudeDirs(
+  home = homedir(),
+  platform: NodeJS.Platform = process.platform,
+  list: (dir: string) => Array<string> = listDir,
+): Array<string> {
+  const nvm = join(home, ".nvm", "versions", "node");
+
   return [
     join(home, ".local", "bin"),
     join(home, ".claude", "local"),
@@ -188,7 +207,32 @@ export function claudeDirs(home = homedir()): Array<string> {
     join(home, ".npm-global", "bin"),
     join(home, ".bun", "bin"),
     join(home, ".volta", "bin"),
+    platform === "darwin"
+      ? join(home, "Library", "pnpm")
+      : platform === "win32"
+        ? join(home, "AppData", "Local", "pnpm")
+        : join(home, ".local", "share", "pnpm"),
+    join(home, ".local", "share", "mise", "shims"),
+    join(home, ".asdf", "shims"),
+    fnmBin(join(home, ".local", "share", "fnm")),
+    fnmBin(join(home, ".fnm")),
+    ...(platform === "darwin" ? [fnmBin(join(home, "Library", "Application Support", "fnm"))] : []),
+    ...list(nvm)
+      .toSorted((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+      .map((v) => join(nvm, v, "bin")),
   ];
+}
+
+/** fnm's default Node's bin folder under an fnm dir: `aliases/default` links to that version. */
+const fnmBin = (base: string): string => join(base, "aliases", "default", "bin");
+
+/** The names in `dir`, or none when it is missing or unreadable. */
+function listDir(dir: string): Array<string> {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
 }
 
 /** `path` with every folder from `dirs` it lacks appended, so a name found on the caller's PATH
@@ -201,7 +245,8 @@ export function withClaudeDirs(path: string | undefined, dirs = claudeDirs()): s
 }
 
 /** The absolute path of `command` when it is a bare name found on `path` or in `dirs`, else
- *  `command` unchanged: a path is trusted as given, and a name found nowhere is left for spawn to
+ *  `command` unchanged: a path is trusted as given (a `~/` one expanded with `home`), and a name
+ *  found nowhere is left for spawn to
  *  fail on with the usual ENOENT. On Windows a bare name matches only `<name>.exe`: npm's global
  *  folder holds an extension-less `#!/bin/sh` shim beside `claude.cmd`, which Windows cannot run,
  *  so for `claude` that folder answers with the binary npm installed under its `node_modules`. */
@@ -211,7 +256,13 @@ export function resolveCommand(
   dirs = claudeDirs(),
   exists: (p: string) => boolean = existsSync,
   platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
 ): string {
+  // `~/` is a shell's expansion and no shell spawns the CLI here, so it is expanded first.
+  if (command.startsWith("~/")) {
+    return join(home, command.slice(2));
+  }
+
   if (!command || command.includes("/") || command.includes(sep)) {
     return command;
   }
@@ -239,7 +290,8 @@ export interface SubprocessHandle {
   stdin: Writable;
   stdout: Readable;
   stderr: Readable;
-  done: Promise<{ exitCode: number | null; signal: string | null }>;
+  /** `error` is why the child never started (spawn's ENOENT or EACCES text), when that is known. */
+  done: Promise<{ exitCode: number | null; signal: string | null; error?: string }>;
   terminate(): void;
   /** The stdout line at `index` (0 for this handle's first line) was used by a turn, or consumed
    *  on arrival. A keeper keeps a line until then and replays it to the next dsh; a plain child
@@ -599,7 +651,9 @@ export function nodeSpawner(
       // Node emits `error` on the child for ENOENT, EACCES and a failed fork, and an EventEmitter
       // `error` with no listener throws. A `claude` that is not on PATH would take the whole dsh
       // host down with it, every session, not just this one. It reads as an exit here instead.
-      child.on("error", (e: Error) => resolve({ exitCode: -1, signal: e.message }));
+      child.on("error", (e: Error) =>
+        resolve({ exitCode: -1, signal: e.message, error: e.message }),
+      );
       child.on("close", (exitCode, signal) => resolve({ exitCode, signal }));
     }),
     // SIGTERM, then SIGKILL if it is still there. A claude inside an uninterruptible tool, or one
@@ -618,7 +672,10 @@ export function nodeSpawner(
 }
 
 /**
- * dsh's subprocess seam (`ctx.subprocess`). Same shape by definition. The seam owns the whole
+ * dsh's subprocess seam (`ctx.subprocess`). Same shape by definition, once the three pipes it asks
+ * for are there: dsh types each stream as absent when the spec did not ask for a pipe, so a child
+ * without one is a seam that changed its contract, and it is stopped and reported rather than
+ * handed on to fail at the first write. The seam owns the whole
  * process tree, so Claude and what it started end when dsh exits. It drops credential-shaped names
  * from the environment it hands a child and keeps the ones the caller passes, so the ones dsh runs
  * with are passed here (`credentialEnv`): an `ANTHROPIC_API_KEY` login keeps working, as it does
@@ -628,8 +685,8 @@ export function nodeSpawner(
  */
 export const seamSpawner =
   (subprocess: Pick<SubprocessRuntime, "spawn">, base: NodeJS.ProcessEnv = process.env): Spawner =>
-  (command, args, cwd, envOverride) =>
-    subprocess.spawn({
+  (command, args, cwd, envOverride) => {
+    const child = subprocess.spawn({
       argv: [command, ...args],
       cwd,
       // An override of the empty string removes the name, as in childEnv: `isolate` clears
@@ -646,6 +703,16 @@ export const seamSpawner =
       graceMs: 5000,
       stdio: { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
     });
+
+    const { stdin, stdout, stderr } = child;
+
+    if (!stdin || !stdout || !stderr) {
+      child.terminate();
+      throw new Error(`dsh's subprocess seam started ${command} without its stdio pipes`);
+    }
+
+    return { stdin, stdout, stderr, done: child.done, terminate: () => child.terminate() };
+  };
 
 /** The PATH a seam child gets: dsh's own, then the installer folders, as `childEnv` gives a node
  *  child. DSH Desktop started from the macOS Dock has `/usr/bin:/bin:/usr/sbin:/sbin`, where an npm
@@ -664,6 +731,13 @@ function seamPath(base: NodeJS.ProcessEnv) {
 /** POSIX single-quote a string for a remote shell: wrap in `'...'`, escaping any embedded quote. */
 export function shq(value: string): string {
   return `'${value.replaceAll("'", String.raw`'\''`)}'`;
+}
+
+/** `shq` for a command path, except that a leading `~/` stays bare so the shell still expands it
+ *  to the home folder: `command: ~/.local/bin/claude` on a box worked unquoted and must keep
+ *  working, while a space elsewhere in the path stays one word. */
+export function shqCommand(command: string): string {
+  return command.startsWith("~/") ? `~/${shq(command.slice(2))}` : shq(command);
 }
 
 /** The local `ssh` argv that runs `script` on `host`. BatchMode: key auth only, so a missing key or
@@ -1997,6 +2071,10 @@ export interface ClaudeProcessSpec {
   /** Set when the process runs under `isolate` (the config's, or engine mode's for the session's
    *  preset): the spawner hands it isolate's environment, which is fixed at spawn like the rest. */
   isolate?: true;
+  /** Spawned in a folder nobody trusted, with the user's settings only (`folderTrust`). Present
+   *  only then, so a trusted folder's spec keys as before; a Trust click changes the key and the
+   *  session's next turn starts a process that loads the project's settings. */
+  untrusted?: true;
 }
 
 /**
@@ -2672,6 +2750,12 @@ export class ClaudeProcess {
    *  turn ended as "claude exited 143: no output" (2026-11-10, eleven subagents started at once
    *  against a cap of four). */
   claimed = false;
+  /** When acquire() last claimed this process, in ms; how old a claim is, apart from `lastUsed`,
+   *  which every caller and every output line refresh. */
+  claimedAt = 0;
+  /** Session cron jobs and `/loop` wakes this CLI holds in memory; the idle reaper spares the
+   *  process while one is pending, since ending it loses them. */
+  readonly schedules = new ScheduleHolds();
   /** When this Claude started, in ms: construction time, or the keeper's own start for a process
    *  adopted after a dsh restart, so the load view's age is the process's, not this object's. */
   startedAt = Date.now();
@@ -2858,6 +2942,8 @@ export class ClaudeProcess {
         this.liveMode = reported;
       }
 
+      this.schedules.note(line);
+
       // Consumed here, not queued: the frame lands after the result that ended the turn, when no
       // turn is reading, and a queued copy would open the next turn as an unknown event.
       if (line.includes('"prompt_suggestion"') && this.noteSuggestion(line)) {
@@ -2922,7 +3008,15 @@ export class ClaudeProcess {
       return undefined;
     });
     this.child.done.then(
-      (outcome) => this.closed(outcome?.exitCode ?? -1, onExit),
+      (outcome) => {
+        // A child that never started printed nothing: its spawn error is the only account of why,
+        // and without it the turn ended "claude exited -1: no output".
+        if (outcome?.error) {
+          this.stderr = `${this.stderr}${outcome.error}\n`.slice(-2000);
+        }
+
+        return this.closed(outcome?.exitCode ?? -1, onExit);
+      },
       () => this.closed(-1, onExit),
     );
   }

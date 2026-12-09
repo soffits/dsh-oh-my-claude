@@ -6,6 +6,7 @@ import { BOXES_EVENT, canBrowseDirs, OPEN_EVENT, RW_EVENT, SETTINGS_EVENT } from
 import { SCOPE_LABELS, SETTINGS_SCOPES, isSettingsScope, overrideNote } from "./settings.js";
 import type { SettingsScope, SettingsScopeInfo } from "./settings.js";
 import { LiveNote } from "./live-note.js";
+import { CopyCommand, installCommand } from "./copy-command.js";
 import { useViewRead } from "./view-read.js";
 import { ConfirmButton } from "./tune.js";
 import { boxProviderId } from "../accounts.js";
@@ -14,14 +15,12 @@ import { THIS_BOX_PROVIDER } from "./box-colours.js";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ACCENT,
   ACCENT_TEXT,
   ROUTE,
   T,
   btn,
   btnPrimary,
   code,
-  codeInline,
   h3,
   inputStyle,
   maskEmail,
@@ -100,8 +99,9 @@ export function Card({ id, title, summary, actions, open, onToggle, children }: 
       <button
         type="button"
         onClick={onToggle}
+        // No aria-label: the name is the visible title and summary (WCAG 2.5.3; a "Show X" label
+        // did not contain them), and aria-expanded carries open or closed.
         aria-expanded={open}
-        aria-label={t(open ? "main.card.hide" : "main.card.show", { title })}
         style={{
           appearance: "none",
           width: "100%",
@@ -260,6 +260,10 @@ interface RuntimeStatus {
   host?: string;
   configDir?: string;
   error?: string;
+  /** This box's OS (`process.platform`), for the install command it needs. */
+  platform?: string;
+  /** The CLI is missing or cannot start (an npm install with no `node` on dsh's PATH). */
+  problem?: { kind: string; detail?: string };
 }
 
 export interface BoxData {
@@ -1488,11 +1492,14 @@ export function Boxes({ ctx, boxes, setBoxes, loaded, open, onToggle, accounts }
   const seg = (k: BoxKind, label: string) => (
     <button
       type="button"
+      aria-pressed={kind === k}
       style={
         kind === k
           ? {
               ...btn,
-              background: ACCENT,
+              // ACCENT_TEXT, not ACCENT: the plain orange gave its label 3.1:1 (light) and 3.9:1
+              // (dark); the mixed shade still reads as the accent and gives 4.9:1 and 5.2:1.
+              background: ACCENT_TEXT,
               color: T.onBrand,
               border: "1px solid transparent",
               // The label on the orange fill was the row's regular weight, thin against it.
@@ -1557,11 +1564,12 @@ export function Boxes({ ctx, boxes, setBoxes, loaded, open, onToggle, accounts }
               : []),
           ]}
           note={
-            !me.binary && (
+            (!me.binary || me.problem?.kind === "broken") && (
               <>
-                {t("main.boxes.installBefore")}
-                <code style={codeInline}>claude</code>
-                {t("main.boxes.installAfter")}
+                {me.problem?.kind === "broken"
+                  ? t("main.boxes.brokenNote", { detail: me.problem.detail ?? "" })
+                  : t("main.boxes.installNote")}{" "}
+                <CopyCommand command={installCommand(me.platform)} id="omc-install-command" />
               </>
             )
           }

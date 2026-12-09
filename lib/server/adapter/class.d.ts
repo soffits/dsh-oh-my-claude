@@ -1,4 +1,6 @@
 import type { Spawner, SubprocessHandle, CliModel } from "../process.js";
+import type { AcceptReply } from "./accept-program.js";
+import type { CliProblem } from "../cli-problem.js";
 import type { PluginLoadError } from "../plugins.js";
 import { LlmAdapter } from "@deepseek-ai/dsh-llm";
 import type { GenerateOptions, LlmResolvedModelInfo, StreamChunk } from "@deepseek-ai/dsh-llm";
@@ -18,6 +20,7 @@ import { sshRunner } from "../hold.js";
 import type { HoldRecord } from "../hold.js";
 import type { HealHost } from "../session-heal.js";
 import { Translator } from "../translator.js";
+import type { UntrustedFolder } from "./trust.js";
 import type { StoppedTasks } from "./stopped-tasks.js";
 import type { FallbackRecord, SuggestionRow, LiveTask, LiveTaskPatch, HookRun } from "../translator.js";
 import type { FinishReason } from "@deepseek-ai/dsh-llm";
@@ -25,8 +28,8 @@ import type { ClaudeProcessSpec, RelayResult, TurnPrep } from "../process.js";
 import type { Config } from "./config.js";
 import type { CustomModel } from "./config.js";
 import type { Route } from "./routing.js";
-import type { Continuation, ControlledProcess, ControlRequestEvent } from "./types.js";
-import type { AsideEntry, AsidesReply, AwaitingRow, ControlReply, ContextUsageReply, Decision, HeldSteer, HoldReply, IdleReply, LoginNeed, LiveTurnReply, McpAuthReply, McpStatusReply, PermissionModeInfo, PermissionModeReply, PermissionModeState, PermissionReadoutReply, RewindReply, SessionOptions, SkillDoctorReply, SteerCardState, SteerEditReply, WorkspaceDiffReply } from "./types.js";
+import type { Acquired, Continuation, ControlledProcess, ControlRequestEvent } from "./types.js";
+import type { AsideEntry, AsidesReply, AwaitingRow, ControlReply, ContextUsageReply, Decision, HeldSteer, HoldReply, IdleReply, AcceptNeed, LoginNeed, LiveTurnReply, McpAuthReply, McpStatusReply, PermissionModeInfo, PermissionModeReply, PermissionModeState, PermissionReadoutReply, RewindReply, SessionOptions, SkillDoctorReply, SteerCardState, SteerEditReply, WorkspaceDiffReply } from "./types.js";
 import type { CliCompaction } from "./cli-compaction.js";
 import type { MirrorQueue, StreamState, TranscriptWatch } from "./transcript-watch.js";
 import type { LoadedImage, LooseMessage, NativeCopies } from "./prompt.js";
@@ -195,12 +198,19 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      *  idle eviction killed with the spec the next turn would use. Survives eviction on purpose;
      *  lost on a dsh restart, where the keeper normally keeps the process alive anyway. */
     readonly lastTurnOptions: Map<string, SessionOptions>;
+    /** Per registry key, the spawn `acquire` is making for it, settled once that process is
+     *  registered and set up (or the spawn failed). A second caller for the session waits on it and
+     *  then takes the registered process, instead of spawning another over it. */
+    private readonly spawning;
     /** Steers taken back for an edit, per session, keyed by the hold's first message id. */
     readonly heldSteers: Map<string, Map<string, HeldSteer>>;
     /** Sessions whose last turn failed for want of a login, and the box that turn ran on. The composer
      *  card reads this beside the asides; a turn that succeeds, or a panel login on that box, clears it.
      *  Memory only: after a restart the next failed turn writes it again. */
     readonly loginNeeded: Map<string, LoginNeed>;
+    /** Sessions whose last turn Claude Code refused over a moved or new program (`accept-program`):
+     *  the card's button runs the command. A turn that succeeds clears it. Memory only. */
+    readonly acceptNeeded: Map<string, AcceptNeed>;
     /** Saved opening prompts: one per session id, plus `default` for the one a session without its own
      *  is offered. Loaded from disk on construct and written through on every save. */
     readonly starters: Map<string, string>;
@@ -235,6 +245,9 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
         replace: (providers: Array<string>) => void;
     };
     private loggedOut;
+    /** Logged out because the CLI itself is missing or cannot start: the picker and the model list
+     *  then name that fix, where "log in" would send the person to a button that cannot work. */
+    private cliProblem;
     /** "(not logged in)" after the provider name while the box's claude has no login: dsh copies the
      *  name at registration, so the route is registered again under the new one. Fed by the mount-time
      *  probe and by every login probe the panel runs, so the picker names a dead box at a glance. */
@@ -251,8 +264,10 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     commandFor(host: string | undefined): string;
     /** "(not logged in)" after the provider name while the box's claude has no login: dsh copies the
      *  name at registration, so the route is registered again under the new one. Fed by the mount-time
-     *  probe and by every login probe the panel runs, so the picker names a dead box at a glance. */
-    setLoggedIn(loggedIn: boolean): void;
+     *  probe and by every login probe the panel runs, so the picker names a dead box at a glance.
+     *  A `problem` (no `claude`, or one that cannot start) names that instead; it counts only while
+     *  logged out, since a CLI that answered a login is there and runs. */
+    setLoggedIn(loggedIn: boolean, problem?: CliProblem): void;
     /** The provider's display name, suffixed "(not logged in)" while the adapter is logged out, so a settings dropdown shows login state. */
     providerInfo(provider: string): {
         id: string;
@@ -401,6 +416,16 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      * out, since it is never hidden.
      */
     pickerModels(): Promise<Array<PickerRow>>;
+    /** A turn that failed with `text`: when it is Claude Code's accept-program refusal, remember the
+     *  program it named for the card. Anything else leaves the card as it is. */
+    noteAcceptProgram(sessionId: string | undefined, text: string): void;
+    /**
+     * The card's button: run `claude accept-program` on the machine the session's turns run on, with
+     * the path the CLI named (bare with `list`, or when it named none, to list what changed). A
+     * program accepted clears the card and retires the session's process, so the next message starts
+     * a fresh one, which is the restart the CLI asks for. Refused when no refusal is on record.
+     */
+    runAcceptProgram(sessionId: string, list: boolean): Promise<AcceptReply | undefined>;
     /** After a `result` frame: remember a login failure for the card, and name the box's providers
      *  logged out so the picker stops offering them; a turn that succeeded clears both. */
     noteTurnLogin(sessionId: string, result: ResultFrame): void;
@@ -515,7 +540,7 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      *  its media type calls for: dsh's own stored object has no extension, and Claude Code's Read
      *  decides image-or-text by the name. Written once per attachment; a failure just leaves the
      *  image inline-only, as before. */
-    keepImageCopy(ref: ImageAttachmentRef, data: ArrayBuffer): Promise<string | undefined>;
+    keepImageCopy(ref: ImageAttachmentRef, data: Uint8Array): Promise<string | undefined>;
     /** The copy itself, as a field so the offline suite can stand in for the ssh. */
     copyToBox: (host: string, localPath: string, farName: string, capMs: number) => Promise<string>;
     /** Far paths of what this process has already copied, by box and local path.
@@ -709,6 +734,11 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     /** Per session, the background tasks a process exit took with it, for the dock card. Kept past
      *  `forgetSession` (an eviction is one such exit); cleared when the next prompt goes out. */
     readonly exitStopped: Map<string, StoppedTasks>;
+    /** Per session, the untrusted folder its last spawn ran in, for the dock card's Trust action.
+     *  Set and cleared by each turn's trust check, and by the Trust click. */
+    readonly untrustedFolders: Map<string, UntrustedFolder & {
+        host?: string | undefined;
+    }>;
     /** The last `HOOK_RUNS_KEPT` hook results per session, newest last, for the Diagnostics tab. */
     readonly hookRuns: Map<string, HookRun[]>;
     /** dsh session id → the model switch its last turn reported (a safety refusal, a primary-model
@@ -805,8 +835,11 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      * round settle first, so a full catalog takes about five seconds to reach the menu. The
      * `bridged` check runs after the wait, in the same slice as the register, so an init frame and
      * a `commands_changed` bridging at once cannot both claim a name.
+     *
+     * `fromFrame` is false for a restore (the saved file, or the catalog a hot reload carried): those
+     * names are bridged but not stamped as seen in the saved catalog.
      */
-    bridgeCommands(names: Array<string>, agent: Agent | undefined): Promise<void>;
+    bridgeCommands(names: Array<string>, agent: Agent | undefined, fromFrame?: boolean): Promise<void>;
     /** The effective mode for a session and the stored override, for the header chip. */
     /**
      * The session's dsh access mode right now: the shield's current preset from dsh's own service
@@ -1048,6 +1081,41 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     /** Tokens the session's background tasks and subagents used while this dsh ran, ended rows the
      *  list already dropped included. 0 for a session whose tasks never reported a count. */
     taskTokensFor(sessionId: string): number;
+    /** Where the CLI on `box` keeps `.claude.json`: inside this mount's config dir when one is
+     *  exported (`cliEnvFor`'s rule), else in the home directory.
+     *  shortcut: a far box's own CLAUDE_CONFIG_DIR is not asked for, so its file reads as absent and
+     *  the folder as untrusted; ask the box (as `box-route.ts` does) if that turns up. */
+    private claudeJsonFor;
+    /**
+     * Whether a turn in `cwd` runs untrusted (`folderTrust`), on the box the turn runs on. Keeps the
+     * session's dock card in step: raised when the folder ships project settings the spawn leaves
+     * out (`shippedConfig`), cleared once it is trusted. A check that fails (an ssh box gone)
+     * counts as untrusted, the side that runs nothing from the folder.
+     */
+    private untrustedAt;
+    /** An adopted process keeps the args it was started with, and the card lived in memory: the
+     *  trust check runs now so the card is back at boot rather than after the next turn. That turn's
+     *  spec carries `untrusted` as it is now, so a process started under the other answer is
+     *  replaced then. Nothing to ask for a process under `isolate`. */
+    private adoptedTrust;
+    /** Takes a session's trust card down, without reading anything: the switch went off, or the
+     *  session now runs where the check does not apply. */
+    private dropTrustCard;
+    /** The session's trust state as the dock asks for it when the session opens, before any turn,
+     *  so a Trust there lets the first turn load everything. Runs the same check a spawn would,
+     *  from the session's cwd and engine config, without spawning; with the switch off, or under
+     *  `isolate`, it only takes a card down. */
+    checkTrust(sessionId: string): Promise<{
+        ok: boolean;
+    }>;
+    /** The dock card's Trust action: adds the folder the session's card names to the plugin's
+     *  trust list and clears the card. The folder comes from the card the server raised, never
+     *  from the request. A running process keeps its spawn; the next turn starts one that loads
+     *  the folder's settings. */
+    trustFolder(sessionId: string): Promise<{
+        ok: boolean;
+        error?: string;
+    }>;
     /** A process for `sessionId` ended, or is about to: every task on its list that had not ended
      *  is marked stopped and named on the session's card, since the CLI sends no frame for work its
      *  own exit ends. Idempotent: a second call for the same exit finds nothing live. Publishes only
@@ -1250,9 +1318,13 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      * the idle eviction (or a crash) took it, so a side question does not need a turn first. No
      * prompt is written: the process waits on stdin like any settled one. Undefined when this
      * mount never ran a turn for the session since dsh started, when a turn is running (the live
-     * process answers then), or when the spawn fails; the failure is logged.
+     * process answers then), or when the spawn fails; the failure is logged. `signal` stops a wait
+     * in the memory gate; without one the wait gives up after REVIVE_WAIT_MS.
      */
-    revive(sessionId: string): Promise<ClaudeProcess | undefined>;
+    revive(sessionId: string, signal?: AbortSignal): Promise<ClaudeProcess | undefined>;
+    /** When the session's live Claude process started, in ms; undefined when none is alive. The
+     *  Tasks tab lists only the session crons made since, as the earlier ones died with their process. */
+    processStartedAt(sessionId: string): number | undefined;
     /** The live process for a session, by exact registry key, else by the `:sessionId` suffix so a session survives across mounts; undefined when none is alive. */
     processFor(sessionId: string): ClaudeProcess | undefined;
     /**
@@ -1465,18 +1537,12 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      * Hold a local spawn until the memory gate finds room (only while Settings → Memory is switched
      * on; otherwise it returns at once without reading memory), naming the wait on the turn's status row
      * meanwhile. Throws an LlmError naming free memory and the reserve when the longest wait passes,
-     * and an ABORTED one when the turn is stopped while held; either way the status row is cleared,
-     * since no turn started to clear it.
+     * and an ABORTED one when the turn is stopped while held; either way a status row the wait made
+     * is cleared, since no turn started to clear it.
      */
     admitSpawn(id: string, signal?: AbortSignal): Promise<void>;
     /** Reuse the session's process when its spec still matches; otherwise replace it. */
-    acquire(options: SessionOptions, forceFresh?: boolean): Promise<{
-        prep: TurnPrep;
-        proc: null;
-    } | {
-        prep: TurnPrep;
-        proc: ClaudeProcess;
-    }>;
+    acquire(options: SessionOptions, forceFresh?: boolean): Promise<Acquired>;
     /**
      * Start a handle on a CLI process that is already running from the totals its last recorded turn
      * reported. The process kept counting while dsh restarted; a handle that starts from zero reads
@@ -1485,6 +1551,15 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      * stored records are loaded, not on return.
      */
     private carryTotals;
+    /**
+     * Give a process adopted after a dsh restart the session crons and `/loop` wakes its transcript
+     * shows it made, so the idle reaper keeps sparing it: the lines it wrote before the restart are
+     * not read again. Only records from `since` on count, the process's own start, since a job made by
+     * an earlier process of the session died with it. `box` is where the CLI runs and `proc.cwd` its
+     * cwd there. Never rejects; a transcript that cannot be read leaves the holds empty, as before.
+     * The adoption paths do not wait on it.
+     */
+    seedSchedules(proc: ClaudeProcess, box: FsBox, since: number): Promise<void>;
     /**
      * Start a newly spawned, resumed process from the totals the CLI reads back: the transcript's
      * last `cost-state` row (see `costStateOf`). Until that is read, and on an SSH box always, the
@@ -1570,11 +1645,20 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     forgetSession(sessionId: string): void;
     /** The session id inside a registry key this adapter owns. */
     private ownSessionId;
+    /**
+     * Whether a settled process still does work no turn shows: a background task (a
+     * `run_in_background` Bash, a background subagent) runs while the CLI writes nothing, and a
+     * pending session cron or `/loop` wake lives only in this process. Ending it ends or loses that
+     * work. Wrong for a task whose end frame never reached a turn: it reads as running until a turn
+     * clears it.
+     */
+    workingFor(sessionId: string, p: ClaudeProcess): boolean;
     /** Kill this adapter's own processes that are dead, or settled and idle past processIdleMs, and
      *  forget their sessions. Runs before each spawn and on every WATCH_SWEEP_MS tick of `apply`'s
      *  sweep; before #241 it ran only before a spawn, so an idle process lived until another session
-     *  started one. A process mid-turn, waiting on a relayed tool, parked for a steer, running a
-     *  background task, or whose CLI wrote turn output within its idle time is never idle. A dsh
+     *  started one. A process mid-turn, claimed by a turn still preparing it, waiting on a relayed
+     *  tool, parked for a steer, running a background task, holding a session cron or `/loop` wake,
+     *  or whose CLI wrote turn output within its idle time is never idle. A dsh
      *  child agent (subagent or team member) gets the minutes set under Settings → Finished
      *  subagents instead (1 by default, read from `boxHintsSeen`): it is done once idle, and a swarm
      *  of 20 finished workers held about 6 GB for the full 30 minutes (2026-12-04). */
@@ -1879,9 +1963,9 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      */
     elicit(request: NonNullable<ControlRequestEvent["request"]>, requestId: string, options: SessionOptions, proc: ClaudeProcess, pending: Map<string, AbortController>, tr: Translator): AsyncGenerator<StreamChunk, void, unknown>;
     /** Answer one of Claude's tool permission requests. AskUserQuestion and ExitPlanMode go to dsh's
-     *  question dialog, full access allows everything else, and the rest go to dsh's approval
-     *  prompt. A dialog that cannot be shown, or is cancelled, answers deny with the reason. */
-    decide({ toolName, input, request, toolUseId, agent, signal, accessMode }: Decision): Promise<{
+     *  question dialog, full access allows everything else (but refuses what auto mode could not
+     *  check), and the rest go to dsh's approval prompt. A dialog that cannot be shown, or is cancelled, answers deny with the reason. */
+    decide({ toolName, input, request, toolUseId, agent, signal, accessMode, liveMode, }: Decision): Promise<{
         behavior: "allow";
         updatedInput: unknown;
         toolUseID: string;

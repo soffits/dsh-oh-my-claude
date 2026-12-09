@@ -1,7 +1,7 @@
 // The CLI probe, the flag guard, the argument and input builders, and the tool-name maps for the bridge.
 // Declarations here came out of src/adapter.ts unchanged, each with the comment above it.
 import { fits } from "../schema-fits.js";
-import { stringOf } from "../decode.js";
+import { isRec, stringOf } from "../decode.js";
 import z from "@deepseek-ai/schemastery";
 import { execFile } from "node:child_process";
 import type { GenerateOptions } from "@deepseek-ai/dsh-llm";
@@ -79,6 +79,13 @@ export function approvalsDisabled(messages: Array<LooseMessage> | undefined): bo
 
   return disabled;
 }
+
+/** The answer Claude reads when auto mode asks about an action its safety check could not judge
+ *  and the session is on dsh's full-access shield, which allows without asking (`decide`). */
+export const AUTO_UNCHECKED_REFUSAL =
+  "Refused: auto mode could not check this action, and this session's full access does not " +
+  "approve unchecked actions. Try another way, or ask the user to run it or to switch the " +
+  "session out of auto mode.";
 
 /** The CLI's permission mode for a turn: the configured one, or the one dsh's access mode maps to. */
 export function permissionModeFor(
@@ -478,7 +485,10 @@ export function buildArgs({
   compactPct,
   testGate,
   mcpAllow,
+  untrusted = false,
 }: Pick<GenerateOptions<string>, "reasoningEffort" | "system" | "purpose"> & {
+  /** The run's folder is not trusted (`folderTrust`): its project settings are left out. */
+  untrusted?: boolean;
   /** dsh's own system prompt (`dshSystemPrompt`), passed only under `systemPrompt: dsh`. It
    *  replaces Claude Code's prompt rather than following it. */
   dshSystem?: string | undefined;
@@ -564,6 +574,20 @@ export function buildArgs({
     Object.assign(settings, mcpAllow);
   }
 
+  // Under the plugin's own entrypoint the CLI asks the model for a session title on the first turn
+  // (an extra request with source=generate_session_title, probed on 2.1.339). A side call keeps no
+  // session, so that title is never shown. The variable is read from a --settings `env` too, and
+  // joins whatever env the settings above already carry.
+  if (purpose) {
+    const env = Object.entries(isRec(settings.env) ? settings.env : {}).flatMap(([name, value]) => {
+      const text = stringOf(value);
+
+      return text === undefined ? [] : [[name, text] as const];
+    });
+
+    settings.env = { ...Object.fromEntries(env), CLAUDE_CODE_DISABLE_TERMINAL_TITLE: "1" };
+  }
+
   if (Object.keys(settings).length > 0 && supports(flags, "--settings")) {
     args.push("--settings", JSON.stringify(settings));
   }
@@ -580,6 +604,11 @@ export function buildArgs({
     if (supports(flags, "--strict-mcp-config")) {
       args.push("--strict-mcp-config");
     }
+  } else if (untrusted && supports(flags, "--setting-sources")) {
+    // A folder neither the CLI nor the plugin trusts: the user's own settings only, so the
+    // project's `.mcp.json` servers, hooks, `env` and commands stay off (see `adapter/trust.ts`
+    // for what 2.1.339 drops and keeps). Isolate above already loads no source at all.
+    args.push("--setting-sources", "user");
   }
 
   const guidance = mcp ? dshToolsGuidance(mcp.tools, config.builtinTools) : "";

@@ -275,7 +275,7 @@ export function apply(ctx: PluginContext, config: Schemastery.TypeT<typeof Confi
   // brings no new init frame; re-bridge from the catalog the last one saw.
   if (g[COMMAND_CATALOG]) {
     void adapter
-      .bridgeCommands(g[COMMAND_CATALOG], undefined)
+      .bridgeCommands(g[COMMAND_CATALOG], undefined, false)
       .catch((cause: unknown) => adapter.log("warn", `command bridge: ${errorText(cause)}`));
   }
   // A restart has no globalThis to read and adopts the keeper it finds, so no init frame follows:
@@ -289,7 +289,7 @@ export function apply(ctx: PluginContext, config: Schemastery.TypeT<typeof Confi
       const names = await loadCommandCatalog(adapter.stateDir);
 
       if (names.length > 0) {
-        await adapter.bridgeCommands(names, undefined);
+        await adapter.bridgeCommands(names, undefined, false);
       }
     };
 
@@ -470,7 +470,10 @@ export function apply(ctx: PluginContext, config: Schemastery.TypeT<typeof Confi
       {
         home: claudeHome,
         realHome: adapter.realClaudeHome,
-        command: adapter.config.command,
+        /** Read per request: a `claude` installed after load is found again (`localConfig`). */
+        get command() {
+          return adapter.config.command;
+        },
         boxFor: usageBoxFor,
         /** Whether that provider's box, or the default one, sends its traffic to a router. An
          *  unknown route (a box that has not answered, a cloud provider flag) counts as not
@@ -516,12 +519,13 @@ export function apply(ctx: PluginContext, config: Schemastery.TypeT<typeof Confi
       remoteWorkspacesPath: join(STATE_DIR, "remote-workspaces.json"),
       onRemoteWorkspaces: setRemoteWorkspaces,
       command: adapter.config.command,
+      commandNow: () => adapter.config.command,
       boxCommand: adapter.configuredCommand,
       sshHost: adapter.config.sshHost,
       instanceFor,
       instanceForHost,
-      onLoginStatus: (id, loggedIn) =>
-        g[ADAPTER_CURRENT]?.get(id ?? adapter.providerId)?.setLoggedIn(loggedIn),
+      onLoginStatus: (id, loggedIn, problem) =>
+        g[ADAPTER_CURRENT]?.get(id ?? adapter.providerId)?.setLoggedIn(loggedIn, problem),
       turnRecords: adapter.turnBuffer,
       dshVersion: DSH_VERSION,
       liveTurn: adapter.liveTurn,
@@ -564,6 +568,8 @@ export function apply(ctx: PluginContext, config: Schemastery.TypeT<typeof Confi
       },
       contextUsage: (sessionId: string) => adapter.ownerFor(sessionId).contextUsage(sessionId),
       skillDoctor: (sessionId: string) => adapter.ownerFor(sessionId).skillDoctor(sessionId),
+      trustFolder: (sessionId: string) => adapter.ownerFor(sessionId).trustFolder(sessionId),
+      checkTrust: (sessionId: string) => adapter.ownerFor(sessionId).checkTrust(sessionId),
       workspaceDiff: (sessionId: string) => adapter.ownerFor(sessionId).workspaceDiff(sessionId),
       permissionReadout: (sessionId: string) =>
         adapter.ownerFor(sessionId).permissionReadout(sessionId),
@@ -625,6 +631,7 @@ export function apply(ctx: PluginContext, config: Schemastery.TypeT<typeof Confi
       },
       sideQuestions: adapter.sideQuestions,
       loginNeeded: adapter.loginNeeded,
+      acceptProgram: (sessionId, list) => adapter.runAcceptProgram(sessionId, list),
       sessionFallbacks: adapter.sessionFallbacks,
       boxOfSession: (sid) => {
         const label = adapter.hostLabelFor(sid);
@@ -658,6 +665,8 @@ export function apply(ctx: PluginContext, config: Schemastery.TypeT<typeof Confi
         adapter.ownerFor(sessionId).pluginWarningsFor(sessionId),
       liveTasks: (sessionId: string) => adapter.ownerFor(sessionId).liveTasksFor(sessionId),
       taskTokens: (sessionId: string) => adapter.ownerFor(sessionId).taskTokensFor(sessionId),
+      processStartedAt: (sessionId: string) =>
+        adapter.ownerFor(sessionId).processStartedAt(sessionId),
       load: {
         sources: () => adapter.loadSources(),
         end: (sessionId: string, force: boolean) => adapter.endProcess(sessionId, force),

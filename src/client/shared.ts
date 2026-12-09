@@ -216,6 +216,11 @@ export const SHIMMER = "var(--omc-shimmer, #F59575)";
 // currentColor, not T.text's `inherit` fallback, which color-mix cannot take.
 export const ACCENT_TEXT = `color-mix(in srgb, ${ACCENT} 75%, var(--dsw-alias-label-primary, currentColor))`;
 
+/** The accent for text on dsh's hover shade, which is darker than the page in light mode and
+ *  lighter in dark mode: ACCENT_TEXT read 4.4:1 there in light mode. A third toward the text
+ *  colour keeps both themes above 4.5:1. */
+export const ACCENT_TEXT_HOVER = `color-mix(in srgb, ${ACCENT} 65%, var(--dsw-alias-label-primary, currentColor))`;
+
 /** The accent as the panel and its trigger see it: `--omc-accent-panel` where ensurePanelStyle
  *  sets it (the panel group switch can point that at dsh's brand colour), the page accent elsewhere. */
 export const PANEL_ACCENT = "var(--omc-accent-panel, var(--omc-accent, #D97757))";
@@ -1322,6 +1327,8 @@ export interface ClientCtx {
             running?: boolean;
             completed?: boolean;
             displayTitle?: string;
+            // The session that started this one, on a subagent's row.
+            parentId?: string;
             // Positive local reference counts per source (`SessionRetainInfo.retainedBy`). dsh
             // retains the session the main view shows under the `mainView` source, which is how
             // the open session is read.
@@ -1340,6 +1347,17 @@ export interface ClientCtx {
           }
         >;
         phase?: string;
+        // Each live session's projections (dsh-api-session-controller's `projectionsBySession`).
+        // `subagentCatalog` lists the subagents a session started, the source dsh's own sidebar
+        // counts a row's running children from. `name` is set for continuable and external rows.
+        projectionsBySession?: Record<
+          string,
+          {
+            values?: {
+              subagentCatalog?: Array<{ id: string; mode?: string; name?: string }>;
+            };
+          }
+        >;
       };
     };
     create: (opts: { sessionId: string; workspaceId?: string }) => Promise<void>;

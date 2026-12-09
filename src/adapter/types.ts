@@ -4,6 +4,7 @@ import { stringOf } from "../decode.js";
 import { LlmError } from "@deepseek-ai/dsh-llm";
 import type { GenerateOptions, Message } from "@deepseek-ai/dsh-llm";
 import type { StoppedTasks } from "./stopped-tasks.js";
+import type { UntrustedFolder } from "./trust.js";
 import type { Agent, JsonValue, SessionId } from "../dsh.js";
 import type {
   ClaudeEvent,
@@ -50,6 +51,15 @@ export type Continuation =
   | { mode: "prompt"; proc?: undefined; options: SessionOptions };
 
 /** The permission decision inputs, one control request's worth. */
+/** What `acquire` hands a caller: the turn's prep and its process, or none for a text-mode CLI. */
+export interface Acquired {
+  prep: TurnPrep;
+  proc: ClaudeProcess | null;
+  /** Another caller (a turn whose spawn this one waited on) held the claim before this call, and
+   *  only that caller may hand it back. Absent reads as false. */
+  claimedBefore?: boolean;
+}
+
 export interface Decision {
   toolName: string;
   input: Record<string, JsonValue>;
@@ -58,7 +68,14 @@ export interface Decision {
   agent: Agent | undefined;
   signal: AbortSignal;
   accessMode: string | undefined;
+  /** The CLI permission mode the process is in now (`ClaudeProcess.liveMode`). */
+  liveMode?: string | undefined;
 }
+
+/** How long a claim keeps another caller from replacing a process: a turn marks its process busy
+ *  within seconds of acquire() handing it over, so a claim older than this was left by a caller
+ *  that failed without handing it back, and no longer blocks a new turn. */
+export const CLAIM_HOLD_MS = 60_000;
 
 /** A live process always carries the prep it was spawned with; acquire() sets it before use. */
 /** A process parked on a relayed tool call or a steer is mid-turn, not idle. */
@@ -83,6 +100,14 @@ export interface LoginNeed {
   host: string;
   label: string;
   provider?: string;
+}
+
+/** A session whose last turn Claude Code refused over a moved or newly installed program: the
+ *  path the CLI named (null when it named none) and the machine it runs on, for the card whose
+ *  button runs `claude accept-program`. */
+export interface AcceptNeed {
+  path: string | null;
+  label: string;
 }
 
 /** Keys the shared process registry by instance so two mounts never see each other's processes. */
@@ -306,9 +331,13 @@ export interface TurnTotals {
 export interface AsidesReply {
   items: Array<AsideEntry>;
   loginNeeded: LoginNeed | null;
+  acceptNeeded: AcceptNeed | null;
   fallback: FallbackRecord | null;
   /** Background tasks the last process exit took with it, until the next prompt; null for none. */
   stoppedTasks: StoppedTasks | null;
+  /** The folder this session's last spawn ran untrusted in, with what it left out; null when
+   *  trusted or when the folder ships nothing to leave out. */
+  untrusted: UntrustedFolder | null;
   steers: SteerCardState;
   /** The CLI's guess at the next prompt, or null: none yet, the process is gone, or a prompt went
    *  out since. */
