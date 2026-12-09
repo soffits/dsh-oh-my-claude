@@ -73,10 +73,10 @@ assert.ok(settingsOf(buildArgs({ ...base, compactPct: 25 }))?.hooks, "the hooks 
 
 assert.equal(settingsOf(buildArgs(base))?.env, undefined, "none picked, none sent");
 
-assert.equal(
+assert.deepEqual(
   settingsOf(buildArgs({ ...base, compactPct: 25, purpose: "session-title" })),
-  undefined,
-  "a side call compacts nothing",
+  { env: { CLAUDE_CODE_DISABLE_TERMINAL_TITLE: "1" } },
+  "a side call compacts nothing: only the title switch rides in its settings",
 );
 
 // A turn's preparation: dsh's threshold for the session's route lands on the command line and on
@@ -110,7 +110,14 @@ assert.equal(
     services: { compaction },
   });
 
-  const a = new ClaudeCodeAdapter(ctx, Config({ providerId, dshTools: false, spawn: "node" }));
+  // The window comes from the picker's own rows, since the box a test runs in has no login for the
+  // Models API to answer with one.
+  const customModels = [{ model: "claude-opus-5-5", label: "Opus", contextWindow: 1_000_000 }];
+
+  const a = new ClaudeCodeAdapter(
+    ctx,
+    Config({ providerId, dshTools: false, spawn: "node", customModels }),
+  );
 
   a.stateDir = stateDir(providerId);
 

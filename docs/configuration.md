@@ -32,7 +32,7 @@ Every key the plugin reads, with its default. All keys are optional; a fresh ins
 | `toolTextLimit` | `600` | Characters of a tool result kept in its session row. |
 | `debug` | `false` | Log the spawn arguments (prompt redacted) and cwd per call. |
 | `approvals` | `true` | Relay Claude Code permission prompts and AskUserQuestion to dsh dialogs. |
-| `processIdleMs` | `1800000` | Kill a session's idle Claude process after this long with no turn and no output from Claude. The reaper checks every 30 seconds and spares a process running a background task. A keeper with no dsh attached and no output ends its Claude after the same time, but never under five minutes. |
+| `processIdleMs` | `1800000` | Kill a session's idle Claude process after this long with no turn and no output from Claude. The reaper checks every 30 seconds and spares a process running a background task or holding a session cron job or `/loop` wake. A keeper with no dsh attached and no output ends its Claude after the same time, but never under five minutes, pending session cron jobs and `/loop` wakes included: a dsh restart keeps them, dsh down longer than this ends them. |
 | `maxProcesses` | `4` | Cap on live Claude processes; the longest idle is evicted first. |
 | `verbatimPrompts` | `false` | Send dsh's prompts and steers to Claude Code exactly as given, as the Agent SDK's `verbatimPrompts` does (the stdin line carries `client_composed`; Claude Code 2.1.248 or later). Claude Code then expands no `@path` mention, dispatches no slash command and attaches none of the context it adds at a turn's start (nested CLAUDE.md files, skill and tool listings, reminders), since dsh has already added what it wants the model to read. A line that is one of the CLI's own commands, such as `/compact`, a bridged command or a CLI skill, still goes as a command: the mark is left off any line starting with `/name` where the name is one the CLI reported, or any such line before the CLI has reported its list. Claude Code's environment block and account e-mail note are not turn-start context and still come. |
 | `isolate` | `false` | Run Claude Code as the model engine only, for a dsh that brings its own instructions, memory, skills, tools and permissions. Claude Code then reads none of the user's Claude Code settings (`--setting-sources ''` and `--strict-mcp-config`: no settings files, hooks, permission rules, MCP servers or synced skills); the plugin passes its own settings (`autoMemoryEnabled`, `awaySummaryEnabled`, `includeCoAuthoredBy` and `attribution` off, no git instructions, no web-fetch preflight) and sets the environment itself: telemetry, error reports, feedback and nonessential traffic off (these usually live in the `settings.json` that is no longer read), no CLAUDE.md, auto memory, bundled skills, advisor tool, file checkpoints or prompt suggestions. `CLAUDE_CODE_SIMPLE` (which skips the subscription login) and `CLAUDE_CODE_EFFORT_LEVEL` (which overrides dsh's effort) are removed from the child's environment, `MCP_TOOL_TIMEOUT` is raised from the plugin's usual hour to about 23 days so a long relayed dsh tool (a subagent, an approval) is never cut off by Claude, and `MAX_MCP_OUTPUT_TOKENS` is raised so dsh's own truncation decides what the model reads. A change to this key, `builtinTools` or `toolLoading` starts a new process on the session's next turn, also for a Claude kept running across a dsh restart. Local spawns; the login itself is still read. Two things follow that the panel does not show: its CLAUDE.md row still reads your settings, though the CLI loads no CLAUDE.md, and a router set through `env.ANTHROPIC_BASE_URL` in `~/.claude/settings.json` is no longer read, so turns go to api.anthropic.com unless the router is set in dsh's own environment. The Rewind panel cannot restore files, since file checkpoints are off. |
@@ -65,17 +65,11 @@ No effort is advertised as default, so Claude Code's own default applies unless 
 
 ## dsh-side settings
 
-Optional, in `~/.dsh/settings.yaml`:
+Optional, in dsh's own screens:
 
-```yaml
-agent-default-model:            # make Claude Code the default for new sessions
-  provider: claude-code
-  model: claude-fable-5-1       # any model id the picker lists
-subagent-model-selection:       # let dsh subagents run on Claude Code too
-  enabled: true
-  allowedModels:
-    - provider: claude-code
-      model: claude-haiku-5-5   # any model id the picker lists
-```
+- **Claude Code as the default for new sessions:** pick an Oh My Claude model in a session's model picker. dsh saves the model you pick last as the default for the next new session.
+- **dsh subagents on Claude Code:** open **Plugins**, then **Subagent**. Under **Model selection**, set **Default Subagent model** to an Oh My Claude model, or turn on **Allow agents to choose models for Subagents** and add Oh My Claude models under **Models agents may choose**.
+
+dsh 0.2.3 no longer reads `~/.dsh/settings.yaml`. A file left there is moved into the profile once at start and renamed `settings.yaml.imported`.
 
 A second account or an SSH box is added from Settings → Oh My Claude → Boxes, and a hand-written mount in `cordis.patch.yml` still works; see [Remote boxes and accounts](remote.md).
