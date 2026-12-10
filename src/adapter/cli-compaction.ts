@@ -33,8 +33,8 @@ export type CompactionFacts = {
   mirrored: boolean;
   /** A live process, or a turn since dsh started whose spec can start one, to run `/compact` on. */
   reachable: boolean;
-  /** Claude Code is inside a turn: running, or held on relayed tool calls or a steer. A `/compact`
-   *  written now would queue behind that turn. */
+  /** Claude Code is inside a turn: running, held on relayed tool calls or a steer, or about to run
+   *  a steer still queued on its stdin. A `/compact` written now would queue behind that turn. */
   midTurn: boolean;
   /** A dsh child agent (a subagent or team member): dsh settles it the moment it is idle and its
    *  parent waits on that, so nothing is compacted for it then; its next turn's start does. */
@@ -117,12 +117,16 @@ export function cliCompactPct(
   return pct > 0 && pct < 100 ? pct : undefined;
 }
 
-/** Claude Code is inside a turn: running, or held on relayed tool calls or a steer. */
+/** Claude Code is inside a turn: running, held on relayed tool calls or a steer, or about to run a
+ *  steer written to its stdin that no tool result took (`steerPending` outlives the turn's end
+ *  until dsh's next step reads it). The CLI runs that steer as a turn of its own before a
+ *  `/compact`, and a dsh tool called in it waits on a dsh that waits on the compaction (#411). */
 export const cliMidTurn = (proc: {
   busy: boolean;
   relays: { size: number };
   parked: string | undefined;
-}): boolean => proc.busy || proc.relays.size > 0 || proc.parked !== undefined;
+  steerPending: boolean;
+}): boolean => proc.busy || proc.relays.size > 0 || proc.parked !== undefined || proc.steerPending;
 
 /** Pick the route; a pending CLI summary wins over the rest, since reusing it costs nothing and
  *  leaves the CLI alone. */
