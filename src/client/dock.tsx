@@ -16,7 +16,7 @@ import {
   readJson,
 } from "./shared.js";
 import type { ClientCtx } from "./shared.js";
-import { newestWins, pollEvery, subscribe } from "./events.js";
+import { newestWins, pollEvery, seed, streamHas, subscribe } from "./events.js";
 import type {
   AcceptNeed,
   AsideItem,
@@ -214,14 +214,23 @@ export function AsideBubble({
     // answer arrives as the asides card, so a Trust there lets the first turn load everything.
     // A no-op on the server while the Settings switch is off.
     if (!claude) {
-      return;
+      return undefined;
     }
 
-    void fetch(`${ROUTE}/trust-folder/check`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ session: sessionId }),
-    }).catch(() => {});
+    // The stream runs the same check for a Claude session when it opens and says so with
+    // `trust-checked`; it says nothing when the check did not run there or could not finish (no
+    // folder for the session yet), and the dock runs it.
+    if (streamHas("trust-checked", sessionId)) {
+      return undefined;
+    }
+
+    return seed("trust-checked", sessionId, () => {
+      void fetch(`${ROUTE}/trust-folder/check`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ session: sessionId }),
+      }).catch(() => {});
+    });
   }, [claude, sessionId]);
 
   useEffect(() => {
@@ -234,8 +243,36 @@ export function AsideBubble({
     let alive = true;
     // A read sent before an aside was dismissed can answer after the event that dropped it.
     const order = newestWins();
+    /** When the last read went out, so the fallback below keeps its rate from any read. */
+    let lastRead = 0;
+    /** Whether the last read went out with the session's Claude mount known. */
+    let readAsClaude = false;
+    /** Whether the mount read is waiting on the stream's snapshot for the update card. */
+    let updatePending = false;
+
+    /** Puts an update card on screen for a Claude session, from the read or the stream. A card
+     *  that was acted on stays until it says it is gone (its own countdown after a success, the
+     *  close otherwise): the server stops naming the release the moment the install lands, and
+     *  dropping the card on that poll left "Updated" on screen for a blink. Only a newer release
+     *  takes it over. */
+    const applyUpdate = (raw: ClaudeUpdateCardData | null) => {
+      // The card names a box's Claude Code, so it belongs to a session that runs on Claude Code;
+      // the route answers it for any session it is asked about, and a local-model session drew it
+      // too (owner, 2026-09-23). Asked on every apply: the provider binding is briefly undefined
+      // during a restart, and the next one has it back.
+      const nextUpd = isClaudeSession(ctx, sessionId) ? raw : null;
+
+      if (nextUpd !== null && nextUpd.latest !== actedRef.current) {
+        actedRef.current = null;
+      }
+
+      setClaudeUpdate((cur) =>
+        actedRef.current !== null ? cur : sameCard(cur, nextUpd) ? cur : nextUpd,
+      );
+    };
 
     const fetchItems = async () => {
+      lastRead = Date.now();
       const fresh = order.ask();
 
       try {
@@ -245,6 +282,7 @@ export function AsideBubble({
         // poll that was already happening: no extra request, and the server answers it with a map
         // lookup against updaters its own tick keeps fresh, so nothing here probes a box.
         const picked = claudeProviderOf(ctx, sessionId);
+        readAsClaude = picked !== undefined;
 
         // A refused read throws, and the catch below keeps the last items on screen.
         const body = await readJson<
@@ -286,23 +324,7 @@ export function AsideBubble({
         }
 
         if (alive) {
-          // The card names a box's Claude Code, so it belongs to a session that runs on Claude
-          // Code; the route answers it for any session it is asked about, and a local-model
-          // session drew it too (owner, 2026-09-23). Read here, on every poll, rather than once:
-          // the provider binding is briefly undefined during a restart, and a poll later it is back.
-          const nextUpd = isClaudeSession(ctx, sessionId) ? (body.claudeUpdate ?? null) : null;
-
-          // A card that was acted on stays until it says it is gone (its own countdown after a
-          // success, the close otherwise): the server stops naming the release the moment the
-          // install lands, and dropping the card on that poll left "Updated" on screen for a
-          // blink. Only a newer release takes it over.
-          if (nextUpd !== null && nextUpd.latest !== actedRef.current) {
-            actedRef.current = null;
-          }
-
-          setClaudeUpdate((cur) =>
-            actedRef.current !== null ? cur : sameCard(cur, nextUpd) ? cur : nextUpd,
-          );
+          applyUpdate(body.claudeUpdate ?? null);
         }
 
         // A fresh array every three seconds re-rendered the dock in every conversation forever,
@@ -325,7 +347,53 @@ export function AsideBubble({
 
     // fetchItems never rejects: a failed read keeps the last items on screen.
     pollRef.current = () => void fetchItems();
-    void fetchItems();
+
+    // The mount read, unless the stream opening for this session brings what it would: its
+    // snapshot carries the asides fields (`asides`) and the update card (`claude-update`). Either
+    // one missed, or a stream that is not opening, and the read goes out, once.
+    let mountRead = false;
+
+    /** The mount read, sent at most once however many of the two seeds ask for it. */
+    const readOnce = () => {
+      if (!mountRead) {
+        mountRead = true;
+        updatePending = false;
+        void fetchItems();
+      }
+    };
+
+    const cancelAsides = seed("asides", sessionId, readOnce);
+    const cancelUpdate = seed("claude-update", sessionId, readOnce);
+
+    // Both wait: the fallback clock starts now, so the keepalive read an open steer edit needs
+    // (the hold's idle timer is re-armed by this read and by the snapshot) keeps its 30 s rate.
+    if (!mountRead) {
+      updatePending = true;
+      lastRead = Date.now();
+    }
+
+    // The snapshot's update card for every mount: this dock takes the one for the provider it
+    // would have named in its read, `updateBoxOf`'s three cases. Once the dock's own read went out
+    // (the part took longer than the grace, or the stream failed), that answer is the newer one and
+    // a frame landing later is left alone; the 30 s read keeps the card current from then on.
+    const offUpdate = subscribe("claude-update", (session, data) => {
+      if (session !== sessionId || !alive || mountRead) {
+        return;
+      }
+
+      const picked = claudeProviderOf(ctx, sessionId);
+
+      const card =
+        picked === undefined
+          ? data.unnamed
+          : Object.hasOwn(data.byProvider, picked)
+            ? (data.byProvider[picked] ?? null)
+            : data.local;
+
+      readAsClaude = picked !== undefined;
+      updatePending = false;
+      applyUpdate(card);
+    });
 
     // The items, the steers and the login card arrive on the event stream the moment they change;
     // `claudeUpdate` does not (the updater's tick lives on the route), so the read below stays as
@@ -354,13 +422,25 @@ export function AsideBubble({
 
     let timer: ReturnType<typeof setTimeout> | undefined;
 
+    /** Checked each second; reads only once the rate has passed since the last read. A first tick
+     *  that always read a second after mount doubled the read on every session switch, while the
+     *  stream it was the fallback for was already up (2026-12-11). */
     const tick = () => {
-      if (visibleRef.current) {
+      const running = ctx.sessions.list.getSnapshot()?.byId[sessionId]?.running === true;
+
+      const due = Date.now() - lastRead >= pollEvery(running, 1000, 3000);
+      // The mount read can go out before the provider binding resolves (a dsh reconnect), and
+      // only this read carries the Claude update card: read once more as soon as it resolves. That
+      // read sets `readAsClaude`, so it goes out once, and never while the binding stays unknown.
+
+      const late =
+        !updatePending && !readAsClaude && claudeProviderOf(ctx, sessionId) !== undefined;
+
+      if (visibleRef.current && (due || late)) {
         void fetchItems();
       }
 
-      const running = ctx.sessions.list.getSnapshot()?.byId[sessionId]?.running === true;
-      timer = setTimeout(tick, pollEvery(running, 1000, 3000));
+      timer = setTimeout(tick, 1000);
     };
 
     timer = setTimeout(tick, 1000);
@@ -377,6 +457,9 @@ export function AsideBubble({
 
     return () => {
       alive = false;
+      cancelAsides();
+      cancelUpdate();
+      offUpdate();
       offAsides();
 
       if (timer !== undefined) {
@@ -866,8 +949,9 @@ export function IdleChip({ sessionId }: { sessionId: string }) {
     const show = (deadline: number | null | undefined) =>
       setRemainingMs(deadline ? deadline - Date.now() : null);
 
-    /** Never rejects: a refused or failed read keeps the previous deadline. */
-    const fetchIdle = async () => {
+    /** Never rejects: a refused or failed read keeps the previous deadline. An answer is put on
+     *  screen only while `fresh` says no newer push landed after the read went out. */
+    const fetchIdle = async (fresh: () => boolean = () => true) => {
       try {
         const body = await readJson<IdleReply | { error: string }>(
           await fetch(`${ROUTE}/idle?session=${encodeURIComponent(sessionId)}`),
@@ -877,7 +961,7 @@ export function IdleChip({ sessionId }: { sessionId: string }) {
           return;
         }
 
-        if (alive) {
+        if (alive && fresh()) {
           show(body.deadline);
         }
       } catch {
@@ -885,7 +969,8 @@ export function IdleChip({ sessionId }: { sessionId: string }) {
       }
     };
 
-    void fetchIdle();
+    // While the stream is opening for this session its snapshot carries the deadline.
+    const cancelFirst = seed("idle", sessionId, (fresh) => void fetchIdle(fresh));
 
     // The deadline arrives on the event stream (once a second while a turn re-arms it); the read
     // is the fallback: every 30 s while the stream is up, every 5 s when it is not.
@@ -919,6 +1004,7 @@ export function IdleChip({ sessionId }: { sessionId: string }) {
 
     return () => {
       alive = false;
+      cancelFirst();
       offIdle();
 
       if (timer !== undefined) {

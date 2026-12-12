@@ -2,7 +2,7 @@
 // changes it. The panel entry re-exports the shield and the trigger for the composer slot.
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import { subscribe } from "../events.js";
+import { seed, subscribe } from "../events.js";
 import type { PermissionModeState } from "../events.js";
 import { meta, T, readJson, ROUTE, activeClaudeSession, errorText } from "../shared.js";
 import type { ClientCtx } from "../shared.js";
@@ -805,34 +805,73 @@ export function AccessTrigger({ sessionId, ctx }: { sessionId: string; ctx: Clie
   // any pick. The session is fixed while this mounts, so the cwd does not change.
   useEffect(() => {
     let live = true;
-    // Neither read rejects: fetchModeState answers null on a failure, and a failed switches read
-    // leaves the badge off.
-    void (async () => {
-      const snap = await fetchModeState(sessionId);
 
-      if (live && snap) {
-        setMode(shownMode(snap));
-        setPending(pendingMode(snap));
-      }
-    })();
+    // Neither read rejects: fetchModeState answers null on a failure, and a failed switches read
+    // leaves the badge off. While the stream is opening for this session its snapshot carries the
+    // mode to the subscription below, so the mode read waits on it.
+    const cancelMode = seed("permission-mode", sessionId, (fresh) => {
+      void (async () => {
+        const snap = await fetchModeState(sessionId);
+
+        if (live && fresh() && snap) {
+          setMode(shownMode(snap));
+          setPending(pendingMode(snap));
+        }
+      })();
+    });
 
     const cwd = ctx.sessions.list.getSnapshot()?.byId[sessionId]?.cwd;
-    void (async () => {
-      try {
-        const s = await readJson<FeatureSwitches>(
-          await fetch(`${ROUTE}/feature-switches${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`),
-        );
+    let switchesRead = false;
+    // Set once a snapshot frame for this capsule's own folder is on screen; only that frame is newer
+    // than the read. A frame for another folder must not void a read already out (seed's `fresh`
+    // would), or the badge never shows.
+    let frameShown = false;
 
-        if (live) {
-          setBypassRefusedIn(s.bypassDisabled?.scope ?? "");
-        }
-      } catch {
-        // no badge
+    /** The feature-switches read this capsule always made, sent at most once; its answer yields
+     *  only to a frame for the same folder. */
+    const readSwitches = () => {
+      if (switchesRead) {
+        return;
       }
-    })();
+
+      switchesRead = true;
+      void (async () => {
+        try {
+          const s = await readJson<FeatureSwitches>(
+            await fetch(`${ROUTE}/feature-switches${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`),
+          );
+
+          if (live && !frameShown) {
+            setBypassRefusedIn(s.bypassDisabled?.scope ?? "");
+          }
+        } catch {
+          // no badge
+        }
+      })();
+    };
+
+    // The snapshot reads the switches for the session's own folder; it stands in for this read
+    // only when that folder is the one this capsule would have named (or neither names one).
+    const offSwitches = subscribe("feature-switches", (session, data) => {
+      if (session !== sessionId || !live) {
+        return;
+      }
+
+      if (data.cwd === (cwd || null)) {
+        frameShown = true;
+        setBypassRefusedIn(data.bypassDisabled?.scope ?? "");
+      } else {
+        readSwitches();
+      }
+    });
+
+    const cancelSwitches = seed("feature-switches", sessionId, () => readSwitches());
 
     return () => {
       live = false;
+      cancelMode();
+      cancelSwitches();
+      offSwitches();
     };
   }, [sessionId, ctx]);
 
