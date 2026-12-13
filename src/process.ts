@@ -538,6 +538,7 @@ export type ClaudeEvent =
   | { type: "timeout" }
   /** A heartbeat the CLI (2.1.318) can send between turns; it carries nothing to draw. */
   | { type: "keep_alive" }
+  | { type: "command_lifecycle" }
   /** Queued by the adapter's idle watchdog shortly before it stops a silent process. */
   | { type: "idle_warning"; silentSeconds: number; leftSeconds: number }
   | RelayEvent;

@@ -439,6 +439,7 @@ const BENIGN_EVENTS = new Set([
   "timeout",
   "dsh_relay",
   "keep_alive",
+  "command_lifecycle",
 ]);
 
 // stream_event sub-types with no renderable delta (SSE bookkeeping).

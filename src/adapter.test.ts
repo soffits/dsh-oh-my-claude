@@ -4736,6 +4736,10 @@ console.log("ok");
 
   assert.deepEqual(t5.translate({ type: "keep_alive" }), []);
   assert.equal(warned, 0, "keep_alive is benign");
+
+  // command_lifecycle (Claude Code 2.1.3xx) is bookkeeping about a slash command: nothing to render.
+  assert.deepEqual(t5.translate({ type: "command_lifecycle" }), []);
+  assert.equal(warned, 0, "command_lifecycle is benign");
   console.log("frame-catchup ok");
 }
 
