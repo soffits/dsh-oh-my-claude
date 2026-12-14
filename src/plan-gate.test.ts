@@ -86,26 +86,20 @@ assert.deepEqual(await call("job_list"), { text: "ran job_list", isError: false 
 
 assert.equal((await call("wait_session")).text, "waited");
 
-// dsh 0.2.2-rc.2 tools: reading the user's terminal is allowed, the office writers are not.
-for (const name of ["user_terminal_list", "user_terminal_read"]) {
+// Reading the user's terminal, inspecting the runtime and listing hosts are allowed; the document
+// tools and the tools that move the session to another directory are not.
+for (const name of ["user_terminal_list", "user_terminal_read", "cordis_inspect", "list_host"]) {
   assert.equal(planRefuses(name, "plan"), false, name);
 }
 
-for (const name of ["office_convert", "office_recalculate", "office_render"]) {
+for (const name of [
+  "document_convert",
+  "document_recalculate",
+  "document_render",
+  "enter_worktree",
+  "exit_worktree",
+]) {
   assert.equal(planRefuses(name, "plan"), true, name);
-}
-
-// dsh 0.2.3 folds the two inspection tools into one; the tools that change the session's
-// directory there are refused like `working_directory` before them.
-assert.equal(planRefuses("cordis_inspect", "plan"), false, "cordis_inspect");
-
-for (const name of ["enter_worktree", "exit_worktree"]) {
-  assert.equal(planRefuses(name, "plan"), true, name);
-}
-
-// dsh 0.2.3's session and workspace listings only read metadata.
-for (const name of ["list_session", "list_workspace"]) {
-  assert.equal(planRefuses(name, "plan"), false, name);
 }
 
 // Out of plan again: bash runs.
