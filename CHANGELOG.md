@@ -6,6 +6,10 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ## [Unreleased]
 
+### Fixed
+
+- The log no longer warns once per session about an unhandled `command_lifecycle` event: Claude Code now sends it around slash commands, and there is nothing to show for it.
+
 ## [1.8.0] - 2026-12-12
 
 dsh: runs on 0.3.0-alpha.1; built and tested on 0.3.0-alpha.1. On dsh 0.2.3, stay on 1.7.6 (npm tag `dsh-0.2.3`).
