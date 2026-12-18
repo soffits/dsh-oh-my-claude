@@ -157,14 +157,12 @@ const bridgedSchemas = (
 ): Array<ToolSchema> => {
   const runCode = codeModeTool(agent);
 
-  if (runCode) {
-    return [runCode];
-  }
-
-  // dsh 0.2.3 lists whole definitions through `getAll`; 0.2.2 has `schemas`, already schemas only.
-  const listed = tools.getAll ? tools.getAll(agent).map(schemaOf) : (tools.schemas?.(agent) ?? []);
-
-  return listed.filter((t) => !hidden.has(t.name));
+  return runCode
+    ? [runCode]
+    : tools
+        .getAll(agent)
+        .filter((t) => !hidden.has(t.name))
+        .map(schemaOf);
 };
 
 /** The model-facing fields of a dsh tool definition, as dsh's own `projectToolSchema` keeps them:

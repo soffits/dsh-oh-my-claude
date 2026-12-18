@@ -454,14 +454,12 @@ export interface DshTool {
         render?: (args: Record<string, JsonValue>, returned: JsonValue) => JsonValue;
     };
 }
-/** Mirrors: @deepseek-ai/dsh-tools `ToolsService` (`ctx.tools`). 0.2.3-alpha.3 dropped `schemas()`
- *  for `getAll`, which answers the full definitions of the root registry the agent's scope selects
- *  (a PTC root lists only its program entry); the objects also carry `execute` and the output
- *  renderer, so a reader projects them before passing them on. dsh 0.2.2 has only `schemas()`, so
- *  this fork reads whichever the running dsh has (`bridgedSchemas`). */
+/** Mirrors: @deepseek-ai/dsh-tools `ToolsService` (`ctx.tools`). 0.2.3-alpha.3 dropped `schemas()`:
+ *  `getAll` answers the full definitions of the root registry the agent's scope selects (a PTC
+ *  root lists only its program entry), narrowed here to their schema fields; the objects also
+ *  carry `execute` and the output renderer, so a reader projects them before passing them on. */
 export interface DshToolsRegistry {
-    getAll?(agent: Agent): ReadonlyArray<ToolSchema>;
-    schemas?(agent: Agent): Array<ToolSchema>;
+    getAll(agent: Agent): ReadonlyArray<ToolSchema>;
     get(name: string, agent: Agent): DshTool | undefined;
     /** dsh-tools `ToolRegistry.register`: a definition is a schema plus `output` (a JSON schema and
      *  how a value renders) and `execute`; answers the disposer. */
@@ -489,13 +487,6 @@ export interface WebServer {
         auth?: "anonymous" | "required" | "deny";
         handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
     }): () => void;
-}
-/** Mirrors: @deepseek-ai/dsh-client-connection (host half): trusted-host plus login-cookie check. */
-export interface ConnectionPolicy {
-    /** Gone from dsh past 0.2.2-rc.5 (harness #8266), whose web server checks each route's `auth`
-     *  itself. Absent means that check already ran; the plugin's routes are safe to skip their own
-     *  only because of it. */
-    requestRejection?(req: IncomingMessage): number | undefined;
 }
 /** Mirrors: @deepseek-ai/dsh-session-persistence-jsonl/lib/types/index.d.ts */
 export interface SessionPersistence {
@@ -743,7 +734,6 @@ export interface PluginContext {
     sessionController?: SessionController;
     sessionPersistence?: SessionPersistence;
     webServer?: WebServer;
-    connection?: ConnectionPolicy;
     on?(event: string, cb: (...args: Array<unknown>) => void, options?: {
         global?: boolean;
     }): void;

@@ -6,13 +6,24 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ## [Unreleased]
 
+### Fixed
+
+- Plan mode knows dsh 0.3's tool names: `list_host` is allowed as a read, and the names dsh 0.3 no longer has (`cordis_inspect_list`, `cordis_inspect_query`, `list_session`, `list_workspace`) are off the read-only list. The document tools (`document_*`, formerly `office_*`) and `enter_worktree`/`exit_worktree` stay refused while planning.
+- The plugin no longer asks to run on dsh 0.4 prereleases: `engines.dsh` now ends at `<0.4.0-0`.
+- The log no longer warns once per session about an unhandled `command_lifecycle` event: Claude Code now sends it around slash commands, and there is nothing to show for it.
+
+## [1.8.0] - 2026-12-12
+
+dsh: runs on 0.3.0-alpha.1; built and tested on 0.3.0-alpha.1. On dsh 0.2.3, stay on 1.7.6 (npm tag `dsh-0.2.3`).
+
 ### Changed
 
+- Needs dsh 0.3: the plugin follows dsh 0.3's redrawn session panel, and its peer range now asks for `@deepseek-ai/dsh-brand` and `@deepseek-ai/dsh-llm` 0.3.
 - Switching sessions sends far fewer requests than it did (about 2.5 instead of 12). The cost pill, the access capsule and its bypass badge, the idle chip, the second-opinion card, the working line, the prompt notices, the prompt starter, the test gate card, the "System prompt" row, the Claude update card and the folder trust check now take their first state from the plugin's event stream, which reopens for the new session as soon as the switch happens, instead of each asking the server again. When the stream is down or fails, each one reads for itself as before. The side-questions dock no longer reads a second time one second after a switch. A prompt starter saved in one tab now shows in every other tab on that session at once.
 
 ### Fixed
 
-- The log no longer warns once per session about an unhandled `command_lifecycle` event: Claude Code now sends it around slash commands, and there is nothing to show for it.
+- On dsh 0.3, a subagent running on Claude shows its running spinner in Claude orange in the session panel again, and a subagent on another model keeps dsh's grey. dsh 0.3 redrew the panel's subagent list, so every subagent's spinner turned orange in a Claude session and none did in another session. The row is now matched by its session id rather than its name.
 - Switching sessions is faster, most of all on a phone. Three of the plugin's style rules (moving dsh's Back-to-bottom button around the working-line strip and the cost dialog) used `:has()` on the page body, so each button dsh drew anywhere made the browser restyle the whole page, several times per switch. They now key off marks the plugin sets itself, the send button's colour rule finds the composer by dsh's own `data-composer-card` instead of `:has()`, and the working-line strip's height sits on the Back-to-bottom button instead of the page body, so scrolling a running session up and down no longer restyles every element either. Opening a running session also no longer reads the page's styles while dsh is still drawing it (theme, accent, the working line's font, the chat's scroll box).
 - A slow tool call shows one "running" row that grows with the elapsed time again, instead of a new row every 30 seconds marked as a subagent's. Claude Code 2.1.345 gives each 30-second heartbeat an id of its own.
 

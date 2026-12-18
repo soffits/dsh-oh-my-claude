@@ -106,25 +106,6 @@ assert.deepEqual(
   "bash is bridged; file tools, apply_patch among them, stay hidden",
 );
 
-// dsh 0.2.2's registry has `schemas()` and no `getAll`; this fork still runs there, so the bridge
-// has to list the same tools from it.
-const oldList = await handleRpc(
-  { jsonrpc: "2.0", id: 20, method: "tools/list" },
-  {
-    ...env,
-    tools: {
-      schemas: () => [echo, { name: "bash", description: "", parameters: {} }],
-      get: tools.get,
-    },
-  },
-);
-
-assert.deepEqual(
-  rpcToolNames(oldList),
-  ["subagent_local", "bash"],
-  "a registry with only schemas() is bridged the same",
-);
-
 assert.ok(!HIDDEN.has("bash"), "bash is no longer hidden so dsh can register background jobs");
 
 assert.ok(HIDDEN.has("read") && HIDDEN.has("edit"), "file tools stay hidden");
@@ -1477,7 +1458,7 @@ console.log("bridge-key ok");
 // event stream that carries notifications/tools/list_changed ahead of the result.
 {
   let switchedOn = false;
-  const late = { name: "office_convert", description: "convert", parameters: {} };
+  const late = { name: "document_convert", description: "convert", parameters: {} };
 
   const switching: DshToolsRegistry = {
     getAll: () => (switchedOn ? [echo, late] : [echo]),
