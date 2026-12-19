@@ -4,7 +4,8 @@
 // PC: its listing seam takes a path and no host. So when at least one SSH box is saved, this takes
 // that button over and shows the same dialog (`browser.tsx`, ported from dsh's) with one extra
 // control first in the footer bar, a box dropdown whose default is the local box. Picking the local box is the three clicks it always was
-// and goes through dsh's own `uiWorkspace.listDirectory` plus `workspaces.create`; picking a box
+// and goes through dsh's own `uiWorkspace.listDirectory` plus `workspaces.create` (under dsh's
+// native picker, which cannot list, this PC is listed through `/box-dirs` too); picking a box
 // lists that box's directories over ssh (`/box-dirs`) and adds the workspace through the plugin's
 // own remote-workspaces route, which pins a dsh workspace to a remote path.
 //
@@ -142,14 +143,29 @@ const copyOf = (ctx: ClientCtx): Translate => {
   };
 };
 
-/** One directory level from whichever box is picked; a remote level gets its ancestry here. */
+declare global {
+  /** What dsh's host advertises about its directory picker; its own adaptive picker reads it. */
+  // oxlint-disable-next-line no-underscore-dangle -- dsh's own name for this global
+  var __DSH_DIRECTORY_PICKER_BACKEND__: { kind?: string } | null | undefined;
+}
+
+/**
+ * Whether dsh's own listing can serve this PC. Its native directory picker (the adaptive choice on a
+ * desktop with a loopback bind) serves `pick` only and refuses `list`, so then this PC is listed
+ * through the plugin's `/box-dirs` like a box (#419).
+ */
+const dshLists = (): boolean =>
+  // oxlint-disable-next-line no-underscore-dangle -- dsh's own name for this global
+  globalThis.__DSH_DIRECTORY_PICKER_BACKEND__?.kind !== "native";
+
+/** One directory level from whichever box is picked; a remote level gets its ancestry here, this PC's comes with its own. */
 const level = async (
   ctx: ClientCtx,
   host: string,
   path: string | undefined,
   signal?: AbortSignal,
 ): Promise<Listing> => {
-  if (host === "") {
+  if (host === "" && dshLists()) {
     const l = await uiWorkspaceOf(ctx)?.listDirectory(path, signal);
 
     if (!l) {
@@ -164,14 +180,21 @@ const level = async (
     { signal },
   );
 
-  const l = await readJson<{ path: string; home: string; entries: Array<DirEntry> }>(r);
+  const l = await readJson<{
+    path: string;
+    home: string;
+    entries: Array<DirEntry>;
+    crumbs?: Array<DirEntry>;
+  }>(r);
 
-  return { ...l, crumbs: ancestry(l.path) };
+  // This PC's listing brings crumbs split by its own path rules (a Windows drive and backslashes);
+  // a box answers a POSIX path the dialog splits here.
+  return { ...l, crumbs: l.crumbs ?? ancestry(l.path) };
 };
 
 /** Create one folder on whichever box is picked; answers the created path. */
 const mkdir = async (ctx: ClientCtx, host: string, path: string, name: string): Promise<string> => {
-  if (host === "") {
+  if (host === "" && dshLists()) {
     const made = uiWorkspaceOf(ctx)?.createDirectory(path, name);
 
     if (!made) {

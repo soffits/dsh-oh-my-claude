@@ -9,8 +9,9 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 ### Fixed
 
 - Plan mode knows dsh 0.3's tool names: `list_host` is allowed as a read, and the names dsh 0.3 no longer has (`cordis_inspect_list`, `cordis_inspect_query`, `list_session`, `list_workspace`) are off the read-only list. The document tools (`document_*`, formerly `office_*`) and `enter_worktree`/`exit_worktree` stay refused while planning.
-- The plugin no longer asks to run on dsh 0.4 prereleases: `engines.dsh` now ends at `<0.4.0-0`.
+- The plugin no longer asks to run on dsh 0.4 prereleases: `engines.dsh` and the dsh peer ranges now end at `<0.4.0-0`. 1.8.0 still declared `engines.dsh` `<0.3.0`, so dsh 0.3's plugin manager counted it as made for dsh 0.2 (#419).
 - The log no longer warns once per session about an unhandled `command_lifecycle` event: Claude Code now sends it around slash commands, and there is nothing to show for it.
+- Add workspace lists this computer's folders under dsh's native directory picker, the one dsh picks on DSH Desktop for macOS and Windows. That picker can only open the system chooser, so the dialog showed `directoryPicker.list needs the browse capability` instead of folders, and pinning `directory-picker-browse` to get around it hid every Add workspace entry on dsh 0.3. The pin is no longer needed. Thanks to @MingxuanXie (#419)
 
 ## [1.8.0] - 2026-12-12
 
