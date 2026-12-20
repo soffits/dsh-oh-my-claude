@@ -9053,9 +9053,12 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   private async rolloverCompaction(sessionId: string, proc: ClaudeProcess, signal?: AbortSignal) {
     const ask = this.requestedCompactions.get(sessionId);
     proc.rolloverCompact = false;
-    this.requestedCompactions.delete(sessionId);
 
-    const outcome = await this.compactOnCli(sessionId, signal, true);
+    // The request stays until the compaction is done: `/compact` takes its keep text and tail from it.
+    const outcome = await this.compactOnCli(sessionId, signal, true).finally(() => {
+      this.requestedCompactions.delete(sessionId);
+    });
+
     const compacted = "summary" in outcome;
 
     if (compacted && outcome.summary !== undefined) {

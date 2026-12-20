@@ -20,7 +20,9 @@
 //   s9  a forked subagent inherits a parent past the threshold: one-shot before its CLI starts
 //   s10 a typed /compact: the newest turns, under compaction-basic's retainTokens, reach the next
 //       request verbatim
-// s2, s7, s8 and s9 mount a web server, the session controller and what it needs, so the plugin's MCP
+//   s11 a forked subagent calls `compact` mid-task with `subagentCompactNow` on: /compact runs in
+//       its turn with the kept text, and the same turn finishes the task
+// s2, s7, s8, s9 and s11 mount a web server, the session controller and what it needs, so the plugin's MCP
 // bridge comes up and Claude can call dsh tools. It spends tokens, on haiku and in s4 and s6 on
 // sonnet. dsh loads `lib/`, so run `bun run build` first.
 //
@@ -225,6 +227,8 @@ function patchFile(
   disallow: Array<string> = [],
   retain?: number,
   isolate = false,
+  plugin: Array<string> = [],
+  open = false,
 ) {
   // The acp entry picks its sessions' model itself, ahead of agent-default-model.
   const out = [
@@ -243,8 +247,23 @@ function patchFile(
     ...targets.flatMap((t) => policy(t.provider, t.model, t.ratio)),
   ];
 
-  if (disallow.length > 0 || isolate) {
+  if (open) {
+    out.push(
+      "- id: sandbox-policy",
+      "  config:",
+      "    mode: danger-full-access",
+      "- id: permission",
+      "  config:",
+      "    defaultPreset: danger-full-access",
+    );
+  }
+
+  if (disallow.length > 0 || isolate || plugin.length > 0) {
     out.push("- id: oh-my-claude", "  config:");
+  }
+
+  for (const line of plugin) {
+    out.push(`    ${line}`);
   }
 
   if (disallow.length > 0) {
@@ -755,6 +774,10 @@ type Scenario = {
   /** Run the CLI under the plugin's `isolate`: none of this box's Claude Code settings, hooks or
    *  plugins, for a scenario whose token count they would change. */
   isolate?: boolean;
+  /** No approvals, in a throwaway home: a child's tool call has nobody to ask. */
+  open?: boolean;
+  /** Extra `oh-my-claude` settings, one `key: value` per line. */
+  plugin?: Array<string>;
   /** Extra environment for dsh and the CLI it spawns. */
   env?: Record<string, string>;
   /** Whether the session keeps one Claude process throughout; a model switch may respawn it. */
@@ -1269,6 +1292,87 @@ const SCENARIOS: Array<Scenario> = [
     [TEAM_BUNDLE],
   ),
   {
+    // A forked subagent calls `compact` in the middle of its task, with `subagentCompactNow` on: the
+    // CLI is interrupted, runs /compact with the kept text, and the same turn finishes the task.
+    name: "s11",
+    ratio: 0.9,
+    bridge: true,
+    disallow: OWN_AGENTS,
+    isolate: true,
+    plugin: ["subagentCompactNow: true"],
+    open: true,
+    oneProcess: false,
+    steps: async ({ prompt, home, sessionId }) => {
+      await prompt(`${MEDIUM}Reply with exactly: OK`);
+      await prompt(
+        'Call the mcp__dsh__subagent_fork tool exactly once with description "compact check" and prompt "Use your Read tool to read part1.txt in the current directory in full. Then call the mcp__dsh__compact tool exactly once with keep set to the exact text KEEP-MARKER-7431 and tail short. After it answers, reply with exactly: DONE-AFTER-COMPACT". Do not wait for it and call no other tool. Then reply with exactly: OK',
+      );
+      await waitFor(() => {
+        const child = childOf(sessionLogs(home), sessionId)?.[1] ?? [];
+        const own = ownTurns(child)[0];
+
+        return own !== undefined && turnEnd(child, own) !== undefined;
+      }, 300_000);
+      await sleep(5000);
+    },
+    verify: (v) => {
+      const entry = childOf(v.logs, v.sessionId);
+
+      if (!entry) {
+        return unmet("s11 child", "no child session of the parent");
+      }
+
+      const [childId, child] = entry;
+      const [own1, ...rest] = ownTurns(child);
+
+      if (own1 === undefined) {
+        return unmet("s11 child ran", "the child ran no turn");
+      }
+
+      const log = routeLog(v.state, childId);
+      const asked = count(log, "compacts at its next step");
+      check("s11 the child asked to compact", asked === 1, log.join(" | "));
+      const ran = count(log, "ran /compact inside the subagent's turn");
+      check("s11 /compact ran inside the child's turn", ran === 1, log.join(" | "));
+      check(
+        "s11 the request, not the backstop, made it",
+        count(log, '"trigger":"model"') === 1,
+        log.join(" | "),
+      );
+      check(
+        "s11 the task went on in the same turn",
+        rest.length === 0,
+        `${rest.length} more turns`,
+      );
+
+      const said = child.some(
+        (e) =>
+          e.type === "assistant/message" && JSON.stringify(e.data).includes("DONE-AFTER-COMPACT"),
+      );
+
+      check(
+        "s11 the child finished the task after compacting",
+        said,
+        "no assistant message says it",
+      );
+
+      const rows = cliRows(v.cwd, childId);
+      const boundaries = rows.filter((r) => r.subtype === "compact_boundary");
+      check(
+        "s11 the CLI compacted once",
+        boundaries.length === 1,
+        `${boundaries.length} boundaries`,
+      );
+      check(
+        "s11 the kept text came back after the summary",
+        rows.some((r) => JSON.stringify(r).includes("KEEP-MARKER-7431") && r.type === "user"),
+        "no user row carries the marker",
+      );
+
+      return undefined;
+    },
+  },
+  {
     // A forked child inherits a parent past the threshold: dsh compacts that history before the
     // child's first request, when it has no CLI to compact, so the one-shot summarizer answers and
     // the child's CLI starts from the summary.
@@ -1415,6 +1519,8 @@ async function runScenario(s: Scenario) {
       s.disallow,
       s.retain,
       s.isolate,
+      s.plugin,
+      s.open,
     );
 
     acp = new Acp(env, patch, join(root, "dsh.stderr"));

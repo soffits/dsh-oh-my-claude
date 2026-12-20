@@ -117,7 +117,7 @@ try {
     proc.rolloverCompact = true;
 
     a.compactOnCli = async (id, _signal, inTurn) => {
-      asked.push([id, inTurn]);
+      asked.push([id, inTurn, a.requestedCompactions.get("sub")?.keep]);
       queue.push(say("carrying on"), ok);
 
       return { summary: "SUMMARY" };
@@ -126,7 +126,11 @@ try {
     queue.push(say("before"), stopped);
     const out = await drain(a);
 
-    assert.deepEqual(asked, [["sub", true]], "/compact ran in the turn");
+    assert.deepEqual(
+      asked,
+      [["sub", true, "next: run the tests"]],
+      "/compact ran in the turn, with the request still in place",
+    );
     assert.equal(proc.rolloverCompact, false);
     assert.equal(a.requestedCompactions.has("sub"), false, "the request is spent");
     assert.equal(a.pendingCompactions.get("sub"), "SUMMARY", "dsh's copy reuses the summary");
