@@ -34,6 +34,19 @@ const DESCRIPTION =
   "frees. In a subagent, which cannot pick the moment, it stores keep for the automatic " +
   "compaction instead.";
 
+const DESCRIPTION_NOW = DESCRIPTION.replace(
+  /Compact this conversation once the current turn ends\./,
+  "Compact this conversation. In a top-level session it runs once the current turn ends; in a subagent it runs at your next step, and you carry on from the summary in the same task.",
+)
+  .replace(
+    /Make it the last tool call of the turn, right before your reply, so keep is current\./,
+    "In a top-level session make it the last tool call of the turn, right before your reply; in a subagent call it at a closed point inside the task, and put in keep what the next step needs.",
+  )
+  .replace(
+    / In a subagent, which cannot pick the moment, it stores keep for the automatic compaction instead\./,
+    "",
+  );
+
 const KEEP_PARAM =
   "What must survive exactly, in your own words, written as a hand-off to yourself: the " +
   "person's own words that still matter, quoted in their language; promises not yet kept; " +
@@ -58,10 +71,13 @@ const CompactArgs = z.object({
 
 /** The `compact` tool as dsh's tool registry takes it. `run` gets the calling agent and the
  *  request, its text trimmed, and answers what the model reads back. */
-export function compactTool<A>(run: (agent: A, request: CompactRequest) => Promise<string>) {
+export function compactTool<A>(
+  run: (agent: A, request: CompactRequest) => Promise<string>,
+  subagentNow = false,
+) {
   return {
     name: COMPACT_TOOL,
-    description: DESCRIPTION,
+    description: subagentNow ? DESCRIPTION_NOW : DESCRIPTION,
     parameters: {
       type: "object",
       properties: {
@@ -145,6 +161,31 @@ export const storedText = (fill: ContextFill | undefined, keep: string): string 
     .filter(Boolean)
     .join(" ");
 
+/** What a subagent's call answers when it compacts at its next step: the compaction follows this
+ *  answer, so the model is told to expect the summary, not to wrap up. */
+export const rolloverText = (fill: ContextFill | undefined, tail?: number): string =>
+  [
+    "Compacting right after this call: the older conversation is replaced by a summary, and what you put in keep follows it word for word. Carry on with the task from there; do not wrap up early.",
+    fill && fillText(fill),
+    fill &&
+      tail !== undefined &&
+      `This frees at most about ${tokensText(Math.max(0, fill.used - tail))} tokens: the newest ${tokensText(tail)} or so stays word for word.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+/** The prompt that carries a subagent's task on once its `/compact` is done (or could not run,
+ *  `why`): its own kept text first, since the compaction was made at its request. */
+export const rolloverPrompt = (keep: string, why?: string): string =>
+  [
+    why === undefined
+      ? "[Oh My Claude] Your context was compacted at your request, in the middle of your task. The summary above is what remains of the earlier conversation. Carry on from where you were; this is no new request, and no reason to report."
+      : `[Oh My Claude] You asked to compact your context, but it could not run (${why}). Carry on with your task as you were; this is no new request, and no reason to report.`,
+    why === undefined && keep ? keepNote(keep) : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
 /** The notice level a session has just reached, by rank from the lowest (0): the highest of
  *  `levels` (shares of the way to automatic compaction) that the fill is at or past now and was
  *  below at the last measure. Undefined when none was crossed, the session has no automatic
@@ -209,8 +250,10 @@ export function fillNotice(fill: ContextFill, level: number, before?: number): s
 }
 
 /** The line a subagent gets in the middle of its task when it crosses the first notice level. */
-export const workerNotice = (fill: ContextFill): string =>
-  `[Oh My Claude] ${fillText(fill)} Automatic compaction will run inside this task, and you cannot choose the moment. Call ${COMPACT_TOOL} with keep now so the summary carries what you need, then keep working as you were: do not wrap up early.`;
+export const workerNotice = (fill: ContextFill, now = false): string =>
+  now
+    ? `[Oh My Claude] ${fillText(fill)} At the next closed point in your task (a sub-task done, nothing half edited), call ${COMPACT_TOOL} with keep: it compacts at your next step and you carry on from the summary. Do not wrap up early.`
+    : `[Oh My Claude] ${fillText(fill)} Automatic compaction will run inside this task, and you cannot choose the moment. Call ${COMPACT_TOOL} with keep now so the summary carries what you need, then keep working as you were: do not wrap up early.`;
 
 /** What replaces a transcript's `.jsonl` in the name of its keep file. */
 export const KEEP_FILE_SUFFIX = ".compact-keep";

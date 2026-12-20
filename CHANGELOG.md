@@ -6,6 +6,10 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ## [Unreleased]
 
+### Added
+
+- `subagentCompactNow` (off by default): a subagent's own `compact` call compacts at its next step. The CLI is interrupted once dsh has the call's result, runs `/compact` with the kept text, and the same turn carries on from the summary.
+
 ### Fixed
 
 - Plan mode knows dsh 0.3's tool names: `list_host` is allowed as a read, and the names dsh 0.3 no longer has (`cordis_inspect_list`, `cordis_inspect_query`, `list_session`, `list_workspace`) are off the read-only list. The document tools (`document_*`, formerly `office_*`) and `enter_worktree`/`exit_worktree` stay refused while planning.
