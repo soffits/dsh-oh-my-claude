@@ -18,7 +18,7 @@ export type CompactRequest = {
 };
 /** The `compact` tool as dsh's tool registry takes it. `run` gets the calling agent and the
  *  request, its text trimmed, and answers what the model reads back. */
-export declare function compactTool<A>(run: (agent: A, request: CompactRequest) => Promise<string>): {
+export declare function compactTool<A>(run: (agent: A, request: CompactRequest) => Promise<string>, subagentNow?: boolean): {
     name: string;
     description: string;
     parameters: {
@@ -61,6 +61,12 @@ export declare const scheduledText: (fill: ContextFill | undefined, tail?: numbe
 /** What a subagent's call answers: it cannot pick the moment, so its text waits for the automatic
  *  compaction. */
 export declare const storedText: (fill: ContextFill | undefined, keep: string) => string;
+/** What a subagent's call answers when it compacts at its next step: the compaction follows this
+ *  answer, so the model is told to expect the summary, not to wrap up. */
+export declare const rolloverText: (fill: ContextFill | undefined, tail?: number) => string;
+/** The prompt that carries a subagent's task on once its `/compact` is done (or could not run,
+ *  `why`): its own kept text first, since the compaction was made at its request. */
+export declare const rolloverPrompt: (keep: string, why?: string) => string;
 /** The notice level a session has just reached, by rank from the lowest (0): the highest of
  *  `levels` (shares of the way to automatic compaction) that the fill is at or past now and was
  *  below at the last measure. Undefined when none was crossed, the session has no automatic
@@ -76,7 +82,7 @@ export declare function noticeLevel(levels: ReadonlyArray<number>, fill: Context
  */
 export declare function fillNotice(fill: ContextFill, level: number, before?: number): string;
 /** The line a subagent gets in the middle of its task when it crosses the first notice level. */
-export declare const workerNotice: (fill: ContextFill) => string;
+export declare const workerNotice: (fill: ContextFill, now?: boolean) => string;
 /** What replaces a transcript's `.jsonl` in the name of its keep file. */
 export declare const KEEP_FILE_SUFFIX = ".compact-keep";
 /** The file beside a session's transcript that holds its stored `keep` for Claude Code's hooks. */

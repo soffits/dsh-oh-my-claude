@@ -698,6 +698,7 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
         persistTodos: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         cliCompaction: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         compactNotices: import("@deepseek-ai/schemastery").default<number[], number[], "defined">;
+        subagentCompactNow: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
         compactTailShort: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         compactTailNormal: import("@deepseek-ai/schemastery").default<number, number, "defined">;
         compactTailFull: import("@deepseek-ai/schemastery").default<number, number, "defined">;
@@ -1759,6 +1760,15 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      * is the first refusal of that flag, which is the only time a retry can help: the box the turn
      * ran on is the one whose probe was wrong, so the denial is recorded against that box. */
     dropRejectedFlag(proc: ClaudeProcess, options: SessionOptions): boolean;
+    /** A subagent called `compact` and dsh has just handed the CLI that call's result: stop the CLI's
+     *  turn here, so that the turn loop can run `/compact` on it when it answers and carry the task on
+     *  (`dispatch`, `rolloverCompaction`). Nothing happens when no compaction was asked for, or the
+     *  interrupt could not be written; the stored text then waits for an automatic compaction. */
+    armRollover(sessionId: string, proc: ClaudeProcess): void;
+    /** The turn's CLI answered the interrupt `armRollover` sent: run `/compact` on it, with what the
+     *  subagent asked to keep, and say how the task goes on. The prompt that follows opens a new CLI
+     *  turn, read by the same step, so the parent sees one long answer. */
+    private rolloverCompaction;
     /** Ask the CLI to stop what it is running; it answers with a result and stays alive. False when
      *  the request could not be written. */
     private interruptCli;
@@ -1897,7 +1907,7 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     } | undefined): Promise<boolean>;
     /** Run `/compact` on the session's idle Claude Code, started on the last turn's spec when it is
      *  not running, and read back its summary. When the CLI could not or did not compact, it says why. */
-    compactOnCli(sessionId: string, signal?: AbortSignal): Promise<CliCompaction>;
+    compactOnCli(sessionId: string, signal?: AbortSignal, inTurn?: boolean): Promise<CliCompaction>;
     /** Where a turn's Claude Code should compact on its own, in percent of its window: dsh's
      *  threshold for this session's route (`cliCompactPct`). Undefined with `cliCompaction` off,
      *  whose sessions dsh summarizes by itself, and when the window or the service is not known. */
