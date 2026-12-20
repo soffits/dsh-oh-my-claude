@@ -117,6 +117,7 @@ export type Config = {
   persistTodos: boolean;
   cliCompaction: boolean;
   compactNotices: Array<number>;
+  subagentCompactNow: boolean;
   compactTailShort: number;
   compactTailNormal: number;
   compactTailFull: number;
@@ -350,6 +351,12 @@ export const Config = z.object({
     .default([0.8, 0.9])
     .description(
       "Notice levels, as shares of the way to automatic compaction. When a top-level session's context crosses one between two turn ends, its model is told how full it is at the end of that turn, so it can call the compact tool at a closed point first; the first level asks for that at the next closed point, a later one within the next turn. A subagent hears the first level in the middle of its task, since it cannot pick the moment and should store what must survive. A level is heard again after a compaction brought the context back under it. An empty list turns the lines off; the compact tool works either way",
+    ),
+  subagentCompactNow: z
+    .boolean()
+    .default(false)
+    .description(
+      "Let a subagent's own compact call compact at its next step instead of only storing its keep text: once dsh has the call's result, Claude Code is interrupted, runs /compact with the kept text, and the same turn carries on from the summary. Without it a subagent compacts only where Claude Code's own threshold fires inside its turn",
     ),
   compactTailShort: z
     .number()

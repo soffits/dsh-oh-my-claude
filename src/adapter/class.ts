@@ -47,6 +47,8 @@ import {
   noticeLevel,
   notRunNote,
   scheduledText,
+  rolloverPrompt,
+  rolloverText,
   storedText,
   workerNotice,
 } from "../self-compact.js";
@@ -8881,6 +8883,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         relay.resolve(last);
       });
 
+      this.armRollover(cont.options.sessionId, proc);
+
       return;
     }
 
@@ -9023,6 +9027,56 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     this.log("warn", `claude on ${host ?? hostname()} rejected ${flag}; dropping it and retrying`);
 
     return true;
+  }
+
+  /** A subagent called `compact` and dsh has just handed the CLI that call's result: stop the CLI's
+   *  turn here, so that the turn loop can run `/compact` on it when it answers and carry the task on
+   *  (`dispatch`, `rolloverCompaction`). Nothing happens when no compaction was asked for, or the
+   *  interrupt could not be written; the stored text then waits for an automatic compaction. */
+  armRollover(sessionId: string, proc: ClaudeProcess): void {
+    if (!this.config.subagentCompactNow || !this.isSubagentSession(sessionId)) {
+      return;
+    }
+
+    if (!this.requestedCompactions.has(sessionId) || proc.rolloverCompact) {
+      return;
+    }
+
+    if (this.interruptCli(proc)) {
+      proc.rolloverCompact = true;
+    }
+  }
+
+  /** The turn's CLI answered the interrupt `armRollover` sent: run `/compact` on it, with what the
+   *  subagent asked to keep, and say how the task goes on. The prompt that follows opens a new CLI
+   *  turn, read by the same step, so the parent sees one long answer. */
+  private async rolloverCompaction(sessionId: string, proc: ClaudeProcess, signal?: AbortSignal) {
+    const ask = this.requestedCompactions.get(sessionId);
+    proc.rolloverCompact = false;
+
+    // The request stays until the compaction is done: `/compact` takes its keep text and tail from it.
+    const outcome = await this.compactOnCli(sessionId, signal, true).finally(() => {
+      this.requestedCompactions.delete(sessionId);
+    });
+
+    const compacted = "summary" in outcome;
+
+    if (compacted && outcome.summary !== undefined) {
+      this.pendingCompactions.set(sessionId, outcome.summary);
+    }
+
+    await trace(
+      join(this.stateDir, "resume.log"),
+      `compaction ${sessionId}: ${compacted ? "ran /compact inside the subagent's turn" : `not run inside the subagent's turn: ${outcome.why}`}`,
+    );
+
+    const text = rolloverPrompt(ask?.keep ?? "", compacted ? undefined : outcome.why);
+
+    if (!proc.write(buildInput(text, []))) {
+      return { compacted, resumed: false };
+    }
+
+    return { compacted, resumed: true };
   }
 
   /** Ask the CLI to stop what it is running; it answers with a result and stays alive. False when
@@ -9765,6 +9819,14 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       return summary;
     };
 
+    const dropRollover = () => {
+      proc.rolloverCompact = false;
+      this.requestedCompactions.delete(options.sessionId);
+    };
+
+    const rolloverCompaction = () =>
+      this.rolloverCompaction(options.sessionId, proc, options.signal);
+
     const dispatch = async function* (event: ClaudeEvent) {
       if (event.type === "idle_warning") {
         yield* tr.wholeBlock(
@@ -9799,6 +9861,25 @@ export class ClaudeCodeAdapter extends LlmAdapter {
 
       if (isStaleResume(event) && proc.resuming && !forceFresh) {
         return "retry";
+      }
+
+      // The answer to the interrupt a subagent's own compact call armed. A turn that had already
+      // ended on its own (a plain success) is just the end of the turn.
+      if (event.type === "result" && proc.rolloverCompact) {
+        if (event.is_error !== true && event.subtype === "success") {
+          dropRollover();
+        } else {
+          const result = await rolloverCompaction();
+
+          if (result.resumed) {
+            yield* tr.wholeBlock(
+              "reasoning",
+              result.compacted ? serverText("compactedInTurn") : serverText("compactNotRunInTurn"),
+            );
+
+            return "continue";
+          }
+        }
       }
 
       if (event.type === "result" && proc.staleResults > 0) {
@@ -10681,7 +10762,12 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     const fill = await this.contextFill(sessionId);
     const filed = await this.storeKeep(sessionId, request.keep);
 
-    if (subagent && request.keep === "") {
+    // A subagent's call compacts at its next step when the session has a live Claude Code to run
+    // `/compact` on; otherwise its text waits for an automatic compaction, as before.
+    const now =
+      subagent && this.config.subagentCompactNow && this.processFor(sessionId)?.alive === true;
+
+    if (subagent && request.keep === "" && !now) {
       this.requestedCompactions.delete(sessionId);
     } else {
       this.requestedCompactions.set(sessionId, { ...request, asked: fill?.used, filed });
@@ -10689,8 +10775,12 @@ export class ClaudeCodeAdapter extends LlmAdapter {
 
     await trace(
       join(this.stateDir, "resume.log"),
-      `compaction ${sessionId}: ${subagent ? "keep stored by a subagent" : `requested by the model, tail ${request.tail}`}${request.keep ? `, ${request.keep.length} chars to keep` : ""}`,
+      `compaction ${sessionId}: ${now ? `requested by a subagent, tail ${request.tail}, compacts at its next step` : subagent ? "keep stored by a subagent" : `requested by the model, tail ${request.tail}`}${request.keep ? `, ${request.keep.length} chars to keep` : ""}`,
     );
+
+    if (now) {
+      return rolloverText(fill, await this.tailBudget(sessionId, request.tail));
+    }
 
     if (subagent) {
       return storedText(fill, request.keep);
@@ -10884,7 +10974,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     }
 
     this.noticed.set(sessionId, { level: 1, turns: 0 });
-    this.injectNotice(agent, workerNotice(fill));
+    this.injectNotice(agent, workerNotice(fill, this.config.subagentCompactNow));
     await trace(
       join(this.stateDir, "resume.log"),
       `compaction ${sessionId}: told the subagent at ${used} tokens`,
@@ -11006,7 +11096,11 @@ export class ClaudeCodeAdapter extends LlmAdapter {
 
   /** Run `/compact` on the session's idle Claude Code, started on the last turn's spec when it is
    *  not running, and read back its summary. When the CLI could not or did not compact, it says why. */
-  async compactOnCli(sessionId: string, signal?: AbortSignal): Promise<CliCompaction> {
+  async compactOnCli(
+    sessionId: string,
+    signal?: AbortSignal,
+    inTurn = false,
+  ): Promise<CliCompaction> {
     const held = this.processFor(sessionId);
     const proc = await this.revive(sessionId, signal);
 
@@ -11017,15 +11111,17 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       return { why: "no live Claude Code to run it on" };
     }
 
-    if (cliMidTurn(proc)) {
+    // In a turn the loop reading the CLI is the caller, its turn just interrupted: the process is
+    // busy on purpose and no output is waiting.
+    if (!inTurn && cliMidTurn(proc)) {
       return { why: "Claude Code is mid-turn" };
     }
 
-    if (proc.hasTurnOutput()) {
+    if (!inTurn && proc.hasTurnOutput()) {
       return { why: "Claude Code holds output of a turn it started itself, unread" };
     }
 
-    if (proc.claimed && Date.now() - proc.claimedAt < CLAIM_HOLD_MS) {
+    if (!inTurn && proc.claimed && Date.now() - proc.claimedAt < CLAIM_HOLD_MS) {
       return { why: "a dsh turn has just claimed Claude Code" };
     }
 
@@ -11059,7 +11155,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     let compacted = false;
     let preTokens: number | undefined;
     let failed = false;
-    const idleKey = `compact-${sessionId}`;
+    // The turn's own watchdog keeps watching in a turn; a separate one would leave it unfed.
+    const idleKey = inTurn ? sessionId : `compact-${sessionId}`;
 
     const onAbort = () => {
       if (!this.interruptCli(proc)) {
@@ -11112,9 +11209,12 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         }
       }
     } finally {
-      this.clearIdle(idleKey);
+      if (!inTurn) {
+        this.clearIdle(idleKey);
+      }
+
       signal?.removeEventListener("abort", onAbort);
-      proc.busy = false;
+      proc.busy = inTurn;
       this.publishProcesses();
       proc.compacting = false;
       proc.lastUsed = Date.now();

@@ -232,6 +232,8 @@ const EN = {
   compactAlreadyDone:
     "Claude Code already compacted this session. dsh's figure updates after the next request.",
   compactTyped: "The /compact you typed runs in Claude Code this turn.",
+  compactedInTurn: "Compacted at the subagent's own request; the task carries on from the summary.",
+  compactNotRunInTurn: "The subagent asked to compact, but it could not run; the task carries on.",
   memoryWaitTimeout:
     "Claude Code was not started: the box has {free} MB of free memory, and starting it (counted at {child} MB) would leave less than the {reserve} MB reserve. That did not change in {min} min. Close other sessions or programs and send the message again, or lower the numbers under Settings → Oh My Claude → Memory.",
   testGateFixing: "Tests failed, Claude is fixing them ({attempt}/{tries})",
@@ -434,6 +436,8 @@ const ZH = {
   processNotRunning: "此会话的 Claude Code 进程未在运行。请重新发送消息以启动新进程。",
   processNoTurnState: "此会话的 Claude Code 进程丢失了本轮状态。请重新发送消息。",
   compactAfterTurn: "Claude Code 正在处理这一轮。这一轮结束后，它会用自己的 /compact 压缩此会话。",
+  compactedInTurn: "已按子代理自己的请求压缩上下文，任务从摘要处继续。",
+  compactNotRunInTurn: "子代理请求了压缩，但没能运行；任务继续。",
   compactNextTurn:
     "Claude Code 正在处理这一轮，现在无法压缩。请继续这一轮：下一轮开始时，它会用自己的 /compact 压缩此会话。",
   compactAlreadyDone: "Claude Code 已经压缩过此会话。dsh 的用量会在下一次请求后更新。",
