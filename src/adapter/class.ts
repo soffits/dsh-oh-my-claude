@@ -9232,9 +9232,14 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     this.compactedSinceRequest.delete(options.sessionId);
 
     // A new Claude turn: a pending summary covers none of it, and dsh's check at its start has
-    // already settled what was owed (`compactionFromCli`).
+    // already settled what was owed (`compactionFromCli`). A subagent's copy is never compacted
+    // when it goes idle, so its summary stays for dsh's next check over the threshold: dropped,
+    // the stale copy was refused at every step and then compacted the CLI a second time.
     if (cont.mode === "prompt") {
-      this.pendingCompactions.delete(options.sessionId);
+      if (!this.isSubagentSession(options.sessionId)) {
+        this.pendingCompactions.delete(options.sessionId);
+      }
+
       this.owedCompactions.delete(options.sessionId);
     }
 
