@@ -234,6 +234,48 @@ try {
     dead.a.processes.delete(registryKey(dead.a.providerId, "sub"));
     assert.match(await dead.a.requestCompaction(agent, { keep: "x", tail: "normal" }), /^Stored\./);
   }
+
+  {
+    // The live case: a subagent compacted in its turn, the next prompt turn starts, and later dsh's
+    // check finds its own copy over the threshold. The summary must still be there to reuse, or the
+    // check is refused at every step and the next turn start compacts the CLI a second time.
+    const sub = make({ subagentCompactNow: true });
+    sub.a.pendingCompactions.set("sub", "SUMMARY");
+    sub.queue.push(say("next turn"), ok);
+    await drain(sub.a);
+    assert.equal(
+      sub.a.pendingCompactions.get("sub"),
+      "SUMMARY",
+      "kept past a subagent's turn start",
+    );
+    assert.equal(await sub.a.compactionFromCli("sub"), "SUMMARY", "dsh's check reuses it");
+    assert.equal(sub.a.pendingCompactions.has("sub"), false, "and spends it");
+
+    const top = make({ subagentCompactNow: true });
+    top.a.isSubagentSession = () => false;
+    top.a.pendingCompactions.set("sub", "SUMMARY");
+    top.queue.push(say("next turn"), ok);
+    await drain(top.a);
+    assert.equal(
+      top.a.pendingCompactions.has("sub"),
+      false,
+      "a top-level session's is spent at idle",
+    );
+  }
+
+  {
+    // A refused call is told plainly not to come back until the next notice.
+    const on = make({ subagentCompactNow: true });
+
+    on.a.processes.set(registryKey(on.a.providerId, "sub"), on.proc);
+
+    const reply = await on.a.requestCompaction(fakeAgent({ id: asSessionId("sub") }), {
+      keep: "x",
+      tail: "normal",
+    });
+
+    assert.match(reply, /do not call compact again until a new context notice/);
+  }
 } finally {
   await rm(dir, { recursive: true, force: true });
 }

@@ -165,7 +165,7 @@ export const storedText = (fill: ContextFill | undefined, keep: string): string 
  *  answer, so the model is told to expect the summary, not to wrap up. */
 export const rolloverText = (fill: ContextFill | undefined, tail?: number): string =>
   [
-    "Compacting right after this call: the older conversation is replaced by a summary, and what you put in keep follows it word for word. Carry on with the task from there; do not wrap up early.",
+    "Compacting right after this call: the older conversation is replaced by a summary, and what you put in keep follows it word for word. Carry on with the task from there; do not wrap up early, and do not call compact again until a new context notice asks for it.",
     fill && fillText(fill),
     fill &&
       tail !== undefined &&
