@@ -67,6 +67,7 @@ export type Config = {
     persistTodos: boolean;
     cliCompaction: boolean;
     compactNotices: Array<number>;
+    subagentCompactNow: boolean;
     compactTailShort: number;
     compactTailNormal: number;
     compactTailFull: number;
@@ -143,6 +144,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     persistTodos: z<boolean, boolean, "defined">;
     cliCompaction: z<boolean, boolean, "defined">;
     compactNotices: z<number[], number[], "defined">;
+    subagentCompactNow: z<boolean, boolean, "defined">;
     compactTailShort: z<number, number, "defined">;
     compactTailNormal: z<number, number, "defined">;
     compactTailFull: z<number, number, "defined">;
@@ -207,6 +209,7 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     persistTodos: z<boolean, boolean, "defined">;
     cliCompaction: z<boolean, boolean, "defined">;
     compactNotices: z<number[], number[], "defined">;
+    subagentCompactNow: z<boolean, boolean, "defined">;
     compactTailShort: z<number, number, "defined">;
     compactTailNormal: z<number, number, "defined">;
     compactTailFull: z<number, number, "defined">;

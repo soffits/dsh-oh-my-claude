@@ -169,6 +169,8 @@ declare const EN: {
     readonly compactNextTurn: "Claude Code is mid-turn, so nothing can be compacted now. Carry on with the turn: this session compacts with Claude Code's own /compact when its next turn starts.";
     readonly compactAlreadyDone: "Claude Code already compacted this session. dsh's figure updates after the next request.";
     readonly compactTyped: "The /compact you typed runs in Claude Code this turn.";
+    readonly compactedInTurn: "Compacted at the subagent's own request; the task carries on from the summary.";
+    readonly compactNotRunInTurn: "The subagent asked to compact, but it could not run; the task carries on.";
     readonly memoryWaitTimeout: "Claude Code was not started: the box has {free} MB of free memory, and starting it (counted at {child} MB) would leave less than the {reserve} MB reserve. That did not change in {min} min. Close other sessions or programs and send the message again, or lower the numbers under Settings → Oh My Claude → Memory.";
     readonly testGateFixing: "Tests failed, Claude is fixing them ({attempt}/{tries})";
     readonly claudeExited: "claude exited {code}: {detail}";
