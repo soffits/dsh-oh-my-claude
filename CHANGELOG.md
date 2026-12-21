@@ -15,6 +15,7 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 - Plan mode knows dsh 0.3's tool names: `list_host` is allowed as a read, and the names dsh 0.3 no longer has (`cordis_inspect_list`, `cordis_inspect_query`, `list_session`, `list_workspace`) are off the read-only list. The document tools (`document_*`, formerly `office_*`) and `enter_worktree`/`exit_worktree` stay refused while planning.
 - The plugin no longer asks to run on dsh 0.4 prereleases: `engines.dsh` and the dsh peer ranges now end at `<0.4.0-0`. 1.8.1 declared `<0.4.0`, which semver with prereleases counts 0.4.0 prereleases into (#419).
 - The log no longer warns once per session about an unhandled `command_lifecycle` event: Claude Code now sends it around slash commands, and there is nothing to show for it.
+- Adding an MCP server in the panel accepts an env var or header named `error`. It used to fail with only the value shown, and the server was not added.
 - The Instructions tab says "Loading…" until a slow SSH box answers. It used to say "No instructions for this workspace." while it was still asking, and also when the box failed to answer.
 
 ## [1.8.1] - 2026-12-20
