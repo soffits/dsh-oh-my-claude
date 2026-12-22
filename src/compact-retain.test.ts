@@ -299,9 +299,11 @@ assert.deepEqual(widenPreserved(before, 1_000_000), {
 
 console.log("compact-retain ok");
 
-// Every summary opens with the people, their language and their newest words, with or without a tail.
+// Every summary opens with the people, their language and their newest words, with or without a
+// tail, and names the loaded skills to load again.
 {
   const bare = summaryInstructions(undefined);
+  assert.match(bare, /Name every skill loaded in this conversation.*say to load it again/);
   assert.match(bare, /^Open the summary with a short section on the people/);
   assert.match(bare, /their newest message quoted word for word/);
   assert.match(

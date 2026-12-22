@@ -41,7 +41,13 @@ export declare const PEOPLE_INSTRUCTIONS: string;
  * what was done and what was only proposed.
  */
 export declare const WORK_INSTRUCTIONS: string;
-/** The whole `/compact` argument: the people section and the work section, then each further
+/**
+ * What every summary says about skills. A skill's text reaches Claude as the result of dsh's
+ * `skill` tool, so it is summarized away like any other result, and Claude Code re-attaches only
+ * the skills its own Skill tool loaded.
+ */
+export declare const SKILL_INSTRUCTIONS: string;
+/** The whole `/compact` argument: the people, work and skills sections, then each further
  *  note there is, in order (the verbatim-tail note, what the model asked to keep). */
 export declare const summaryInstructions: (...notes: Array<string | undefined>) => string;
 /** The boundary row as the CLI wrote it; only the metadata is touched. */

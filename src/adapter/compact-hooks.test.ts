@@ -1,7 +1,7 @@
 // Claude Code's own compaction (the one it runs mid-turn when the context fills) gets the plugin's
 // part through hooks in the settings the plugin passes, since nothing else reaches it. Checked: the
 // hooks are there for a session's process and not for side calls; the PreCompact hook prints the
-// people and work sections, then the stored keep text when there is one; the SessionStart hook puts
+// people, work and skills sections, then the stored keep text when there is one; the SessionStart hook puts
 // that text back word for word once and removes it.
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
@@ -69,7 +69,7 @@ execFileSync("mkdir", ["-p", join(dir, "my project")]);
 assert.equal(
   run(pre?.hooks[0]?.command ?? "", input),
   summaryInstructions(),
-  "no keep stored: the people and work sections word for word",
+  "no keep stored: the people, work and skills sections word for word",
 );
 
 assert.equal(run(start?.hooks[0]?.command ?? "", input), "", "nothing to put back");

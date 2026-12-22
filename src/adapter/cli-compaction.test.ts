@@ -979,7 +979,7 @@ const compactingCli = (path: string) => {
   assert.equal(await a.compactionFromCli("s1"), "fresh summary");
   assert.match(
     written[0]!,
-    /"\/compact Open the summary[^"]*only proposed\."/,
+    /"\/compact Open the summary[^"]*continuing that work\."/,
     "no tail note when nothing is kept",
   );
   assert.equal(killed(), false);

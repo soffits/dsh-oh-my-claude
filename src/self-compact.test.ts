@@ -15,7 +15,12 @@ import {
   tokensText,
   workerNotice,
 } from "./self-compact.js";
-import { PEOPLE_INSTRUCTIONS, WORK_INSTRUCTIONS, summaryInstructions } from "./compact-retain.js";
+import {
+  PEOPLE_INSTRUCTIONS,
+  SKILL_INSTRUCTIONS,
+  WORK_INSTRUCTIONS,
+  summaryInstructions,
+} from "./compact-retain.js";
 
 assert.equal(tokensText(812), "812");
 
@@ -129,13 +134,13 @@ assert.ok(told.endsWith('The text: Ana said: "先别发" - next: run the tests')
 
 const all = summaryInstructions("TAIL", told);
 
-assert.ok(all.startsWith(`${PEOPLE_INSTRUCTIONS} ${WORK_INSTRUCTIONS}`));
+assert.ok(all.startsWith(`${PEOPLE_INSTRUCTIONS} ${WORK_INSTRUCTIONS} ${SKILL_INSTRUCTIONS}`));
 
 assert.ok(all.indexOf("TAIL") < all.indexOf("The assistant wrote what must survive"));
 
 assert.equal(
   summaryInstructions(undefined, undefined),
-  `${PEOPLE_INSTRUCTIONS} ${WORK_INSTRUCTIONS}`,
+  `${PEOPLE_INSTRUCTIONS} ${WORK_INSTRUCTIONS} ${SKILL_INSTRUCTIONS}`,
 );
 
 assert.equal(
