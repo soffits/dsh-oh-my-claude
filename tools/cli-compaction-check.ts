@@ -21,8 +21,14 @@
 //   s10 a typed /compact: the newest turns, under compaction-basic's retainTokens, reach the next
 //       request verbatim
 //   s11 a forked subagent calls `compact` mid-task with `subagentCompactNow` on: /compact runs in
-//       its turn with the kept text, and the same turn finishes the task
-// s2, s7, s8, s9 and s11 mount a web server, the session controller and what it needs, so the plugin's MCP
+//       its turn with the kept text, and the same turn finishes the task; its open task list
+//       comes back with it
+//   s12 Claude Code compacts on its own mid-turn: the open task list is back before the turn goes on
+//   s13 the model calls `compact`, first with open items, then with every item done: the list comes
+//       back once beside the kept text, then not at all
+//   s14 deepseek-flash picked after a list was written: dsh's copy is compacted, and the list is in
+//       the switched request, once
+// s2, s7, s8, s9 and s11 to s14 mount a web server, the session controller and what it needs, so the plugin's MCP
 // bridge comes up and Claude can call dsh tools. It spends tokens, on haiku and in s4 and s6 on
 // sonnet. dsh loads `lib/`, so run `bun run build` first.
 //
@@ -49,6 +55,7 @@ import { zstdDecompressSync } from "node:zlib";
 import { compactSummaryOf } from "../src/compact-summary.js";
 import { claudeSessionId, projectDirName } from "../src/adapter/transcript-watch.js";
 import type { JsonValue } from "../src/dsh.js";
+import { LIST_NOTE_HEAD } from "../src/open-list.js";
 import { readKeeperInfo } from "../src/process.js";
 
 const REPO = resolve(import.meta.dirname, "..");
@@ -795,6 +802,8 @@ type CliRow = {
   tail?: Array<string>;
   compactMetadata?: { preservedMessages?: { uuids?: Array<string> } };
   message?: { content?: string | Array<{ type?: string; text?: string }> };
+  /** What a hook added to the context, among others. */
+  attachment?: { content?: JsonValue };
 };
 
 /** The Claude transcript of a dsh session, as rows; empty when there is none. */
@@ -899,6 +908,60 @@ function ownTurns(events: Array<Event>): Array<number> {
   return events.flatMap((e) =>
     e.type === "turn/start" && e.seq > seed ? [Number(e.data.turn)] : [],
   );
+}
+
+/** Two open items and a finished one, in words no summary would keep by chance. */
+const LIST =
+  'Call the mcp__dsh__todo_write tool exactly once with these todos: content "OPEN-ONE feed the 3rd heron" status in_progress; content "DONE-TWO paint the gate" status completed; content "OPEN-THREE post 冬 card" status pending.';
+
+const LIST_DONE =
+  "Call the mcp__dsh__todo_write tool exactly once with the same three todos, every one of them with status completed. Then reply with exactly: OK";
+
+const OPEN_ITEMS = [
+  "- [in_progress] OPEN-ONE feed the 3rd heron",
+  "- [pending] OPEN-THREE post 冬 card",
+].join("\n");
+
+/** For each compaction in a Claude transcript, in order, the task lists that follow it. */
+function listsAfter(rows: Array<CliRow>): Array<Array<string>> {
+  const out: Array<Array<string>> = [];
+
+  for (const r of rows) {
+    if (r.subtype === "compact_boundary") {
+      out.push([]);
+    }
+
+    const content = r.type === "attachment" ? r.attachment?.content : undefined;
+
+    for (const text of Array.isArray(content) ? content : []) {
+      if (typeof text === "string" && text.startsWith(LIST_NOTE_HEAD)) {
+        out.at(-1)?.push(text);
+      }
+    }
+  }
+
+  return out;
+}
+
+/** Whether a list note holds the open items word for word and not the finished one. */
+const holdsOpen = (note: string | undefined) =>
+  note?.includes(OPEN_ITEMS) === true && !note.includes("DONE-TWO");
+
+/** For each compaction in a Claude transcript, how often the first request after it
+ *  carries the task list, as far as the CLI logs what it sends. */
+function listsSent(rows: Array<CliRow>): Array<number> {
+  const blobs = new Map(rows.map((r) => [r.hash, r]));
+
+  return rows.flatMap((boundary, at) => {
+    if (boundary.subtype !== "compact_boundary") {
+      return [];
+    }
+
+    const request = rows.find((r, i) => i > at && r.type === "api-request");
+    const sent = JSON.stringify((request?.tail ?? []).map((h) => blobs.get(h)));
+
+    return [sent.split(LIST_NOTE_HEAD).length - 1];
+  });
 }
 
 /** Claude Code's own subagent tools: kept from the CLI so the model spawns dsh's children. */
@@ -1305,7 +1368,7 @@ const SCENARIOS: Array<Scenario> = [
     steps: async ({ prompt, home, sessionId }) => {
       await prompt(`${MEDIUM}Reply with exactly: OK`);
       await prompt(
-        'Call the mcp__dsh__subagent_fork tool exactly once with description "compact check" and prompt "Use your Read tool to read part1.txt in the current directory in full. Then call the mcp__dsh__compact tool exactly once with keep set to the exact text KEEP-MARKER-7431 and tail short. After it answers, reply with exactly: DONE-AFTER-COMPACT". Do not wait for it and call no other tool. Then reply with exactly: OK',
+        'Call the mcp__dsh__subagent_fork tool exactly once with description "compact check" and prompt "First call the mcp__dsh__todo_write tool exactly once with one todo: content OPEN-CHILD count the herons, status in_progress. Then use your Read tool to read part1.txt in the current directory in full. Then call the mcp__dsh__compact tool exactly once with keep set to the exact text KEEP-MARKER-7431 and tail short. After it answers, reply with exactly: DONE-AFTER-COMPACT". Do not wait for it and call no other tool. Then reply with exactly: OK',
       );
       await waitFor(() => {
         const child = childOf(sessionLogs(home), sessionId)?.[1] ?? [];
@@ -1367,6 +1430,157 @@ const SCENARIOS: Array<Scenario> = [
         "s11 the kept text came back after the summary",
         rows.some((r) => JSON.stringify(r).includes("KEEP-MARKER-7431") && r.type === "user"),
         "no user row carries the marker",
+      );
+      const lists = listsAfter(rows);
+      check(
+        "s11 the child's open item came back once",
+        lists.flat().length === 1 &&
+          lists[0]?.[0]?.includes("OPEN-CHILD count the herons") === true,
+        JSON.stringify(lists),
+      );
+
+      return undefined;
+    },
+  },
+  {
+    name: "s12",
+    ratio: 0.4,
+    // As in s3: Claude Code's own threshold comes first, inside the turn that reads the files.
+    env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000" },
+    bridge: true,
+    isolate: true,
+    disallow: OWN_AGENTS,
+    open: true,
+    // The first turn teaches the plugin the smaller window, which moves the compaction percentage in
+    // the CLI's settings, so the second turn starts a new process.
+    oneProcess: false,
+    steps: async ({ prompt, state, sessionId }) => {
+      await prompt(`${LIST} Then reply with exactly: OK`);
+      await prompt(`${READ_ALL} Then reply with only the last line of part3.txt.`);
+      await waitFor(() => count(routeLog(state, sessionId), "reused") > 0, 120_000);
+      await prompt(OK);
+    },
+    verify: (v) => {
+      const rows = cliRows(v.cwd, v.sessionId);
+      const lists = listsAfter(rows);
+
+      if (lists.length === 0 || count(v.log, "ran /compact") > 0) {
+        return unmet("s12 Claude Code compacted first", v.log.join(" | ") || "no compaction");
+      }
+
+      check(
+        "s12 every compaction is followed by the open items, once",
+        lists.every((l) => l.length === 1 && holdsOpen(l[0])),
+        JSON.stringify(lists),
+      );
+      const at = rows.findIndex((r) => r.subtype === "compact_boundary");
+      const next = rows.findIndex((r, i) => i > at && r.type === "assistant");
+      const back = rows.findIndex((r) => JSON.stringify(r).includes(LIST_NOTE_HEAD));
+      check(
+        "s12 before the turn's next reply",
+        back > at && (next < 0 || back < next),
+        `boundary ${at}, list ${back}, reply ${next}`,
+      );
+      const sent = listsSent(rows);
+      check(
+        "s12 the first request after each compaction carries it once",
+        sent.every((n) => n === 1),
+        sent.join(","),
+      );
+
+      return undefined;
+    },
+  },
+  {
+    name: "s13",
+    ratio: 0.9,
+    bridge: true,
+    isolate: true,
+    disallow: OWN_AGENTS,
+    open: true,
+    oneProcess: false,
+    steps: async ({ prompt, state, sessionId }) => {
+      const compact = async (n: number) => {
+        await prompt(
+          `Call the mcp__dsh__compact tool exactly once with keep set to the exact text KEEP-MARKER-${n} and tail short. Then reply with exactly: OK`,
+        );
+        await waitFor(() => count(routeLog(state, sessionId), "ran /compact") >= n, 120_000);
+        await sleep(5000);
+      };
+
+      await prompt(`${LIST} Then reply with exactly: OK`);
+      await prompt(`${BIG}Reply with exactly: OK`);
+      await compact(1);
+      await prompt(LIST_DONE);
+      await prompt(`${MEDIUM}Reply with exactly: OK`);
+      await compact(2);
+      await prompt(OK);
+    },
+    verify: (v) => {
+      const lists = listsAfter(cliRows(v.cwd, v.sessionId));
+
+      if (lists.length !== 2) {
+        return unmet("s13 compacted twice", `${lists.length} compactions: ${v.log.join(" | ")}`);
+      }
+
+      check(
+        "s13 the open items came back once",
+        lists[0]?.length === 1 && holdsOpen(lists[0][0]),
+        JSON.stringify(lists[0]),
+      );
+      check(
+        "s13 the kept text came back too",
+        v.events.some(
+          (e) => e.type === "user/message" && JSON.stringify(e.data).includes("KEEP-MARKER-1"),
+        ),
+        "no user message carries it",
+      );
+      check("s13 a finished list stays away", lists[1]?.length === 0, JSON.stringify(lists[1]));
+
+      return undefined;
+    },
+  },
+  {
+    // The request on the other route fails on its key, after dsh logged what it was to carry.
+    name: "s14",
+    ratio: 0.4,
+    targets: [{ provider: "deepseek-official", model: "deepseek-flash", ratio: 0.05 }],
+    env: { DEEPSEEK_API_KEY: "sk-dummy-for-the-live-check" },
+    bridge: true,
+    isolate: true,
+    disallow: OWN_AGENTS,
+    open: true,
+    steps: async ({ prompt, switchTo }) => {
+      // The log goes in the older turn: a kept newest turn that alone passes the threshold leaves
+      // the compaction nothing it can shrink, and dsh refuses the switch.
+      await prompt(`${BIG}${LIST} Then reply with exactly: OK`);
+      await prompt(OK);
+      await switchTo("deepseek-official", "deepseek-flash");
+      await prompt(OK);
+      await prompt(OK);
+    },
+    verify: (v) => {
+      const done = v.events.findLast((e) => e.type === "compaction/summary");
+
+      if (!done) {
+        return unmet("s14 compacted", shown(compactions(v.events)));
+      }
+
+      const notes = v.events.filter(
+        (e) => e.type === "user/message" && JSON.stringify(e.data).includes(LIST_NOTE_HEAD),
+      );
+
+      const text = notes[0]?.data.content;
+      check(
+        "s14 the switched request carries the open items, once in two turns",
+        notes.length === 1 &&
+          (notes[0]?.seq ?? 0) > done.seq &&
+          holdsOpen(
+            Array.isArray(text) && isRecord(text[0]) && typeof text[0].text === "string"
+              ? text[0].text
+              : undefined,
+          ),
+        JSON.stringify(notes.map((e) => ({ seq: e.seq, content: e.data.content }))),
       );
 
       return undefined;

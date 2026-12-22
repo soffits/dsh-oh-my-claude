@@ -289,6 +289,8 @@ export type ClaudeEvent = {
         tool_name?: string;
         input?: Record<string, JsonValue>;
         tool_use_id?: string;
+        /** subtype "hook_callback": the hook registered at `initialize` that fired. */
+        callback_id?: string;
         title?: string;
         description?: string;
         mcp_server_name?: string;

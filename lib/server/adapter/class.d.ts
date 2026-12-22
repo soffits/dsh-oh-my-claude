@@ -23,7 +23,7 @@ import { Translator } from "../translator.js";
 import type { UntrustedFolder } from "./trust.js";
 import type { StoppedTasks } from "./stopped-tasks.js";
 import type { FallbackRecord, SuggestionRow, LiveTask, LiveTaskPatch, HookRun } from "../translator.js";
-import type { FinishReason } from "@deepseek-ai/dsh-llm";
+import type { FinishReason, Message } from "@deepseek-ai/dsh-llm";
 import type { ClaudeProcessSpec, RelayResult, TurnPrep } from "../process.js";
 import type { Config } from "./config.js";
 import type { CustomModel } from "./config.js";
@@ -1249,7 +1249,8 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     /** The SDK's `initialize` request, once per process this adapter starts or adopts: asks the CLI
      *  to write a one-line progress summary into each subagent's `task_progress`, and, unless the
      *  `promptSuggestionsOff` hint is set, to predict the next prompt after each turn
-     *  (`prompt_suggestion` frames, one small cached model call per turn). The reply (the command
+     *  (`prompt_suggestion` frames, one small cached model call per turn). It also registers the hook
+     *  that puts the open task list back after a compaction (`compactHooks`). The reply (the command
      *  catalog the init frame already carries) is not used; a failure is logged and the session
      *  runs as before. Sent after the hints read, so the first prompt may go out first; probed both
      *  orders on 2.1.304 (2026-10-20) and the CLI applies the preference either way, and again on a
@@ -1783,6 +1784,13 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      *  session events, across a restart too. Source-agnostic: works for dsh's own todo tool.
      *  Scans from the tail and stops at the newest list, so a long session pays a few events, not all. */
     restoreTodos(sessionId: string): void;
+    /** Answer Claude Code's `SessionStart` hook after a compaction with the session's open task list,
+     *  which the CLI adds to the context it goes on from; nothing open answers nothing. An agent of
+     *  the CLI's own has no list. False for any other request. */
+    answerListHook(event: ControlRequestEvent, sessionId: string, proc: ClaudeProcess): boolean;
+    /** Before a step on a route that reads dsh's own copy: the open task list, when a compaction came
+     *  after the last time the model saw it. */
+    listForStep(agent: Agent, provider: string | undefined): Message | undefined;
     /** A usage limit ended the session's turn: once it resets (plus a grace), drop the continue
      *  notice through the same path a restart uses. Persisted so a restart re-arms it. */
     armLimitWait(sessionId: string, resetAt: number, atLeastMs?: number): void;

@@ -53,6 +53,7 @@ import {
   workerNotice,
 } from "../self-compact.js";
 import type { CompactRequest, ContextFill, TailLevel } from "../self-compact.js";
+import { compactHooks, LIST_HOOK, listOwed, newestTodos, openListNote } from "../open-list.js";
 import { CONTEXT_SIZE_KEYS, contextDrops } from "../context-sources.js";
 import type { ContextSizes, ContextSource } from "../context-sources.js";
 import {
@@ -5326,7 +5327,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   /** The SDK's `initialize` request, once per process this adapter starts or adopts: asks the CLI
    *  to write a one-line progress summary into each subagent's `task_progress`, and, unless the
    *  `promptSuggestionsOff` hint is set, to predict the next prompt after each turn
-   *  (`prompt_suggestion` frames, one small cached model call per turn). The reply (the command
+   *  (`prompt_suggestion` frames, one small cached model call per turn). It also registers the hook
+   *  that puts the open task list back after a compaction (`compactHooks`). The reply (the command
    *  catalog the init frame already carries) is not used; a failure is logged and the session
    *  runs as before. Sent after the hints read, so the first prompt may go out first; probed both
    *  orders on 2.1.304 (2026-10-20) and the CLI applies the preference either way, and again on a
@@ -5351,6 +5353,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       subtype: "initialize",
       agentProgressSummaries: true,
       promptSuggestions: hints.promptSuggestionsOff !== true,
+      hooks: compactHooks,
     } satisfies Record<string, JsonValue>;
 
     // `control` answers a failure as `ok: false` rather than throwing; the catch is for anything
@@ -10360,21 +10363,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         return;
       }
 
-      let todos: JsonValue | undefined;
-      const events = session.snapshotEvents();
-
-      for (let i = events.length - 1; i >= 0; i--) {
-        const e = events[i];
-
-        if (e?.type === "todo/write") {
-          todos = e.data.todos;
-          break;
-        }
-      }
-
-      if (!Array.isArray(todos) || todos.length === 0) {
-        return;
-      }
+      const todos = newestTodos(session.snapshotEvents());
 
       // A list whose every item is done is, to the person reading the panel, no list at all:
       // re-appending it painted a finished plan onto each new message and dsh cleared it again a
@@ -10386,6 +10375,62 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       session.append("todo/write", { todos });
     } catch (error) {
       this.log("warn", `todo restore: ${errorText(error)}`);
+    }
+  }
+
+  /** Answer Claude Code's `SessionStart` hook after a compaction with the session's open task list,
+   *  which the CLI adds to the context it goes on from; nothing open answers nothing. An agent of
+   *  the CLI's own has no list. False for any other request. */
+  answerListHook(event: ControlRequestEvent, sessionId: string, proc: ClaudeProcess): boolean {
+    const { subtype, callback_id: callback, input } = event.request ?? {};
+
+    if (subtype !== "hook_callback" || callback !== LIST_HOOK) {
+      return false;
+    }
+
+    let note: string | undefined;
+
+    try {
+      const session = this.ctx?.sessions?.get?.(asSessionId(sessionId));
+      note = session && input?.agent_id === undefined ? openListNote(session) : undefined;
+    } catch (error) {
+      this.log("warn", `open list for ${sessionId}: ${errorText(error)}`);
+    }
+
+    proc.write(
+      controlResponseLine(
+        event.request_id,
+        note === undefined
+          ? {}
+          : { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: note } },
+      ),
+    );
+
+    return true;
+  }
+
+  /** Before a step on a route that reads dsh's own copy: the open task list, when a compaction came
+   *  after the last time the model saw it. */
+  listForStep(agent: Agent, provider: string | undefined): Message | undefined {
+    const { session } = agent;
+    const claude = new Set([...ClaudeCodeAdapter.mounts(this)].map((mount) => mount.providerId));
+
+    try {
+      const text =
+        session && listOwed(session.snapshotEvents(), provider, claude)
+          ? openListNote(session)
+          : undefined;
+
+      return text === undefined
+        ? undefined
+        : createUserMessage({
+            content: [{ type: "text", text }],
+            source: noticeSource(text, false),
+          });
+    } catch (error) {
+      this.log("warn", `open list for ${String(agent.id)}: ${errorText(error)}`);
+
+      return undefined;
     }
   }
 
@@ -11204,7 +11249,9 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         this.armIdle(idleKey, proc, false);
 
         if (event.type === "control_request") {
-          proc.write(controlErrorLine(event.request_id, "not supported while compacting"));
+          if (!this.answerListHook(event, sessionId, proc)) {
+            proc.write(controlErrorLine(event.request_id, "not supported while compacting"));
+          }
         } else if (event.type === "system" && event.subtype === "compact_boundary") {
           compacted = true;
           const pre = Number(event.compact_metadata?.pre_tokens);
@@ -11913,6 +11960,10 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     if (request.subtype === "elicitation") {
       yield* this.elicit(request, requestId, options, proc, pending, tr);
 
+      return;
+    }
+
+    if (this.answerListHook(event, options.sessionId, proc)) {
       return;
     }
 

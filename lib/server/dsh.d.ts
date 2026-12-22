@@ -126,6 +126,23 @@ export interface SessionStore {
     list(): Array<Session>;
     on?(event: string, cb: (...args: Array<unknown>) => void): void;
 }
+/** Mirrors: @deepseek-ai/dsh-agent `agent/pre-step`'s payload, the fields the open list reads. */
+export interface PreStep {
+    agent: Agent;
+    messages: Array<Message>;
+    step: number;
+    signal: AbortSignal;
+    modelSelection?: {
+        provider: string;
+    };
+}
+/** Mirrors: @deepseek-ai/dsh-agent `PreStepDecision`. */
+export type PreStepDecision = {
+    kind: "reject";
+} | {
+    kind: "enter";
+    messages: Array<Message>;
+};
 /** Mirrors: @deepseek-ai/dsh-session-query `SessionObservation`, the fields a wake reads. A lease:
  *  dispose it when done. */
 export interface SessionObservationLease extends Disposable {
@@ -736,6 +753,7 @@ export interface PluginContext {
     webServer?: WebServer;
     on?(event: string, cb: (...args: Array<unknown>) => void, options?: {
         global?: boolean;
+        prepend?: boolean;
     }): void;
     emit?(event: string, ...args: Array<unknown>): void;
     /** Runs `cb` once every named service is mounted; `host` is the scoped context. */
