@@ -5,8 +5,11 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { asSessionId } from "../dsh.js";
+import { setTimeout as sleep } from "node:timers/promises";
+import { MessageId } from "@deepseek-ai/dsh-llm";
+import { asSessionId, asToolCallId } from "../dsh.js";
 import type { SessionEvent } from "../dsh.js";
+import { ClaudeProcess } from "../process.js";
 import type { ClaudeEvent } from "../process.js";
 import {
   fakeAgent,
@@ -18,6 +21,7 @@ import {
 } from "../test-context.js";
 import { registryKey } from "../adapter.js";
 import { ClaudeCodeAdapter } from "./class.js";
+import { buildInput } from "./cli.js";
 import { Config } from "./config.js";
 
 const dir = await mkdtemp(join(tmpdir(), "omc-rollover-"));
@@ -34,6 +38,99 @@ const stopped: ClaudeEvent = {
   subtype: "error_during_execution",
   is_error: true,
   duration_ms: 1,
+};
+
+const requesting: ClaudeEvent = { type: "system", subtype: "status", status: "requesting" };
+
+/** A CLI with the queue of the real one (2.1.355): a line sent mid-turn waits, the next tool result
+ *  takes every waiting line in, and an interrupt before that refuses the result and runs each
+ *  waiting line as its own turn. */
+const scriptedCli = (a: ClaudeCodeAdapter, proc: ClaudeProcess) => {
+  const queued: Array<string> = [];
+  const log: Array<string> = [];
+  let stop: (() => void) | undefined;
+
+  const callTool = (id: string) => {
+    proc.inject({
+      type: "assistant",
+      message: {
+        id: `m-${id}`,
+        role: "assistant",
+        content: [{ type: "tool_use", id, name: "mcp__dsh__bash", input: {} }],
+      },
+    });
+
+    return a.relay("sub", "bash", {}, new AbortController().signal, id);
+  };
+
+  const run = async (text: string) => {
+    if (text.startsWith("/compact")) {
+      log.push("compact");
+      proc.inject({ type: "system", subtype: "compact_boundary", compact_metadata: {} });
+      proc.inject(ok);
+
+      return;
+    }
+
+    if (/compacted at your request/.test(text)) {
+      log.push("prompt: carry on");
+      proc.inject(say("carrying on"));
+      proc.inject(ok);
+
+      return;
+    }
+
+    log.push(`prompt: ${text}`);
+    const result = await callTool(`toolu_${log.length}`);
+    await sleep(5);
+
+    if (!stop) {
+      return;
+    }
+
+    log.push(`result: ${result?.text}`, ...queued.splice(0).map((line) => `took: ${line}`));
+    proc.inject(requesting);
+    await sleep(50);
+
+    if (stop !== undefined) {
+      proc.inject(say("done"));
+      proc.inject(ok);
+    }
+  };
+
+  const next = async () => {
+    while (queued.length > 0) {
+      const stopped = new Promise<void>((resolve) => {
+        stop = resolve;
+      });
+
+      await Promise.race([run(queued.shift()!), stopped]);
+      stop = undefined;
+    }
+  };
+
+  proc.write = (line: string) => {
+    const sent = JSON.parse(line);
+
+    if (sent.request?.subtype === "interrupt") {
+      const end = stop;
+      stop = undefined;
+      proc.inject(stopped);
+      end?.();
+    } else if (sent.type === "user") {
+      queued.push(sent.message.content[0].text);
+
+      if (!stop) {
+        void next();
+      }
+    }
+
+    return true;
+  };
+
+  proc.nextEvent = (timeoutMs) => ClaudeProcess.prototype.nextEvent.call(proc, timeoutMs);
+
+  return { queued, log };
 };
 
 try {
@@ -67,7 +164,8 @@ try {
       exitCode: 0,
       staleResults: 0,
       countStaleResults: () => 0,
-      spec: { model: "m" },
+      spec: { model: "m", sessionId: "c1" },
+      resuming: true,
       costSoFar: 0,
       apiMsSoFar: 0,
       promptSentAt: 0,
@@ -80,7 +178,12 @@ try {
       kill: () => {},
     });
 
-    const prep = { input: "go", spec: fakeSpec({ model: "m" }), cwd: "/tmp", args: [] };
+    const prep = {
+      input: buildInput("go", []),
+      spec: fakeSpec({ model: "m" }),
+      cwd: "/tmp",
+      args: [],
+    };
 
     a.acquire = async () => ({ prep, proc });
 
@@ -114,7 +217,7 @@ try {
     const asked: Array<unknown> = [];
 
     a.requestedCompactions.set("sub", { keep: "next: run the tests", tail: "normal" });
-    proc.rolloverCompact = true;
+    proc.rollover = "interrupted";
 
     a.compactOnCli = async (id, _signal, inTurn) => {
       asked.push([id, inTurn, a.requestedCompactions.get("sub")?.keep]);
@@ -131,7 +234,7 @@ try {
       [["sub", true, "next: run the tests"]],
       "/compact ran in the turn, with the request still in place",
     );
-    assert.equal(proc.rolloverCompact, false);
+    assert.equal(proc.rollover, undefined);
     assert.equal(a.requestedCompactions.has("sub"), false, "the request is spent");
     assert.equal(a.pendingCompactions.get("sub"), "SUMMARY", "dsh's copy reuses the summary");
     assert.equal(out.filter((t) => t === "finish").length, 1, "one step, one finish");
@@ -147,7 +250,7 @@ try {
     const { a, queue, written, proc } = make({ subagentCompactNow: true });
 
     a.requestedCompactions.set("sub", { keep: "k", tail: "normal" });
-    proc.rolloverCompact = true;
+    proc.rollover = "interrupted";
 
     a.compactOnCli = async () => {
       queue.push(say("still here"), ok);
@@ -176,7 +279,7 @@ try {
     const { a, queue, written, proc } = make({ subagentCompactNow: true });
 
     a.requestedCompactions.set("sub", { keep: "k", tail: "normal" });
-    proc.rolloverCompact = true;
+    proc.rollover = "interrupted";
 
     a.compactOnCli = async () => {
       throw new Error("must not compact");
@@ -187,7 +290,7 @@ try {
 
     assert.ok(out.join("").includes("all done"));
     assert.equal(written.length, 1, "only the task's own prompt");
-    assert.equal(proc.rolloverCompact, false);
+    assert.equal(proc.rollover, undefined);
     assert.equal(a.requestedCompactions.has("sub"), false);
   }
 
@@ -197,23 +300,109 @@ try {
     const arm = (m: ClaudeCodeAdapter) => m.armRollover("sub", proc);
 
     arm(a);
-    assert.equal(proc.rolloverCompact, false, "nothing asked");
-    assert.deepEqual(written, []);
+    assert.equal(proc.rollover, undefined, "nothing asked");
 
     a.requestedCompactions.set("sub", { keep: "", tail: "normal" });
     arm(a);
-    assert.equal(proc.rolloverCompact, true);
-    assert.equal(written.length, 1);
-    assert.match(written[0]!, /"subtype":"interrupt"/);
+    assert.equal(proc.rollover, "armed");
+    assert.deepEqual(written, [], "no interrupt on top of the results just handed over");
 
+    proc.rollover = "interrupted";
     arm(a);
-    assert.equal(written.length, 1, "armed once");
+    assert.equal(proc.rollover, "interrupted", "armed once");
 
     const off = make({});
     off.a.requestedCompactions.set("sub", { keep: "x", tail: "normal" });
     off.a.armRollover("sub", off.proc);
-    assert.equal(off.proc.rolloverCompact, false, "setting off");
-    assert.deepEqual(off.written, []);
+    assert.equal(off.proc.rollover, undefined, "setting off");
+  }
+
+  {
+    // The live hang: a prompt the CLI holds queued (a restart notice sent into a turn that outlived
+    // dsh) when a subagent's compaction starts. An interrupt on top of a tool result makes the CLI
+    // refuse that result and run the queued prompt as a turn of its own, ahead of `/compact`.
+    const { a, proc } = make({ subagentCompactNow: true });
+    const cli = scriptedCli(a, proc);
+
+    a.revive = async () => proc;
+
+    a.retentionBudget = async () => 0;
+
+    a.tailBudget = async () => 0;
+
+    a.retainTail = async () => {};
+
+    a.compactSummary = async () => "SUMMARY";
+
+    a.processes.set(registryKey(a.providerId, "sub"), proc);
+
+    const first = userTurn("sub");
+    const calls: Array<string> = [];
+
+    for await (const chunk of a.stream(first)) {
+      if (chunk.type === "tool-call-delta" && chunk.id) {
+        calls.push(chunk.id);
+      }
+    }
+
+    assert.equal(calls.length, 1, "the step ends on the relayed call");
+    a.requestedCompactions.set("sub", { keep: "next: run the tests", tail: "normal" });
+    cli.queued.push("restart notice");
+
+    const second: typeof first = {
+      ...first,
+      messages: [
+        ...first.messages,
+        {
+          id: MessageId("a1"),
+          role: "assistant",
+          source: { kind: "model", provider: "claude-code", model: "m" },
+          content: [
+            { type: "tool-call", id: asToolCallId(calls[0]!), name: "bash", arguments: "{}" },
+          ],
+        },
+        {
+          id: MessageId("t1"),
+          role: "tool",
+          source: { kind: "tool", callId: asToolCallId(calls[0]!) },
+          toolCallId: asToolCallId(calls[0]!),
+          content: [{ type: "text", text: "tests pass" }],
+        },
+      ],
+    };
+
+    const read = async () => {
+      const out: Array<string> = [];
+
+      for await (const chunk of a.stream(second)) {
+        if (chunk.type === "text-delta") {
+          out.push(chunk.text);
+        }
+      }
+
+      return out.join("");
+    };
+
+    const text = await Promise.race([read(), sleep(3000, "hung", { ref: false })]);
+
+    assert.match(text, /carrying on/, "the task goes on after the compaction");
+    assert.deepEqual(
+      cli.log,
+      ["prompt: go", "result: tests pass", "took: restart notice", "compact", "prompt: carry on"],
+      "the result and the queued prompt are in the conversation before it is compacted",
+    );
+  }
+
+  {
+    // A compaction reads the CLI itself and has no dsh step to run a tool in: the bridge runs it.
+    const { a, proc } = make({});
+    a.processes.set(registryKey(a.providerId, "sub"), proc);
+    proc.busy = true;
+    proc.compacting = true;
+    assert.equal(a.relay("sub", "bash", {}, new AbortController().signal), undefined);
+    proc.compacting = false;
+    const taken = a.relay("sub", "bash", {}, new AbortController().signal);
+    assert.notEqual(taken, undefined, "a turn that reads the CLI still takes it");
   }
 
   {

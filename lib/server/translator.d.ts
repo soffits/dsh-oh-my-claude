@@ -225,7 +225,7 @@ export declare class Translator {
     private readonly dshBlocks;
     private wholeId;
     private tokened;
-    private nested;
+    nested: boolean;
     /** A compaction announced and not yet closed, so its 30-second heartbeat prints one line, not six.
      *  A Translator lives for one stream() call; a compaction killed mid-flight leaves this set for the
      *  rest of that turn, which costs at most one missing announcement. */

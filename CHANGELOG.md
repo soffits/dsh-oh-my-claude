@@ -9,11 +9,12 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 ### Added
 
 - `titleModel: ""` titles a session with the model it runs on. The request goes to a one-shot on that model instead of the live process's `generate_session_title`, which always answers with the CLI's own small model; Claude Code's own session list is then not renamed to dsh's title. The default, `haiku`, works as before.
-- `subagentCompactNow` (off by default): a subagent's own `compact` call compacts at its next step. The CLI is interrupted once dsh has the call's result, runs `/compact` with the kept text, and the same turn carries on from the summary.
+- `subagentCompactNow` (off by default): a subagent's own `compact` call compacts at its next step. The CLI is interrupted once it has the step's tool results, runs `/compact` with the kept text, and the same turn carries on from the summary.
 - After every compaction the model gets the open items of its task list back, word for word and once, on Claude and on other routes, in subagents too. Finished items are left out, and a list with nothing open adds nothing. Until now the list survived only as far as the summary happened to mention it.
 
 ### Fixed
 
+- A subagent's `compact` call could hang its turn for hours when a message was waiting for Claude, as after a dsh restart. The compaction started before Claude had taken in the last tool results, so those were refused, the waiting message ran first, and the tools it called were never answered. The compaction now starts once Claude has the results and the message, and a tool called while any compaction runs is run by the MCP bridge.
 - Plan mode knows dsh 0.3's tool names: `list_host` is allowed as a read, and the names dsh 0.3 no longer has (`cordis_inspect_list`, `cordis_inspect_query`, `list_session`, `list_workspace`) are off the read-only list. The document tools (`document_*`, formerly `office_*`) and `enter_worktree`/`exit_worktree` stay refused while planning.
 - The plugin no longer asks to run on dsh 0.4 prereleases: `engines.dsh` and the dsh peer ranges now end at `<0.4.0-0`. 1.8.1 declared `<0.4.0`, which semver with prereleases counts 0.4.0 prereleases into (#419).
 - The log no longer warns once per session about an unhandled `command_lifecycle` event: Claude Code now sends it around slash commands, and there is nothing to show for it.
