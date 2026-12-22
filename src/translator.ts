@@ -832,7 +832,7 @@ export class Translator {
   private readonly dshBlocks = new Map<number, string>();
   private wholeId: string | undefined; // the message whose whole frames are filling `calls`
   private tokened = false; // the step's first-token marker has gone out
-  private nested = false; // the frame in hand belongs to a nested agent: its modes are not the line's
+  nested = false; // the frame in hand belongs to a nested agent: its modes are not the line's
   /** A compaction announced and not yet closed, so its 30-second heartbeat prints one line, not six.
    *  A Translator lives for one stream() call; a compaction killed mid-flight leaves this set for the
    *  rest of that turn, which costs at most one missing announcement. */

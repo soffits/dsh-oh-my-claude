@@ -1761,12 +1761,17 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      * is the first refusal of that flag, which is the only time a retry can help: the box the turn
      * ran on is the one whose probe was wrong, so the denial is recorded against that box. */
     dropRejectedFlag(proc: ClaudeProcess, options: SessionOptions): boolean;
-    /** A subagent called `compact` and dsh has just handed the CLI that call's result: stop the CLI's
-     *  turn here, so that the turn loop can run `/compact` on it when it answers and carry the task on
-     *  (`dispatch`, `rolloverCompaction`). Nothing happens when no compaction was asked for, or the
-     *  interrupt could not be written; the stored text then waits for an automatic compaction. */
+    /** A subagent called `compact` and dsh has just handed the CLI its tool results: have the turn loop
+     *  stop the CLI at its next model request (`stopForRollover`), run `/compact` on it when it answers
+     *  and carry the task on (`rolloverCompaction`). Not stopped right here: an interrupt that beats
+     *  the results makes the CLI refuse them, though the tools ran, and run each line it holds queued
+     *  as a turn of its own ahead of `/compact` (probed on 2.1.355). */
     armRollover(sessionId: string, proc: ClaudeProcess): void;
-    /** The turn's CLI answered the interrupt `armRollover` sent: run `/compact` on it, with what the
+    /** The CLI is asking the model again, so the tool results and its queued lines are in: stop it for
+     *  an armed compaction. When the interrupt cannot be written, the stored text waits for an
+     *  automatic compaction. */
+    private stopForRollover;
+    /** The turn's CLI answered the interrupt `stopForRollover` sent: run `/compact` on it, with what the
      *  subagent asked to keep, and say how the task goes on. The prompt that follows opens a new CLI
      *  turn, read by the same step, so the parent sees one long answer. */
     private rolloverCompaction;
@@ -2001,7 +2006,8 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      *  not be sent. */
     sendThroughParent(sessionId: string, parentId: string, texts: ReadonlyArray<string>, note: (line: string) => Promise<void>): Promise<boolean>;
     /** Offer a dsh tool call from the MCP bridge to the session's live turn. Undefined when no turn
-     *  can take it (idle process, a relay already pending); the bridge then executes it directly. */
+     *  can take it (idle process, a relay already pending, or a compaction reading the CLI, which has
+     *  no dsh step to run a tool in); the bridge then executes it directly. */
     relay(sessionId: string, toolName: string, args: Record<string, JsonValue>, signal: AbortSignal, toolUseId?: string): Promise<RelayResult> | undefined;
     /** Answer a CLI control request. Permission prompts and questions become dsh dialogs; the answer is written back on stdin. */
     handleControl(event: ControlRequestEvent, options: SessionOptions, prep: TurnPrep, proc: ClaudeProcess, pending: Map<string, AbortController>, tr: Translator): AsyncGenerator<StreamChunk, void, unknown>;

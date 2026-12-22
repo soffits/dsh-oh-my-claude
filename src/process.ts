@@ -2813,10 +2813,12 @@ export class ClaudeProcess {
   /** A `/compact` dsh asked for (`compactOnCli`) is running. It holds `busy` like a turn, but no
    *  turn is reading: a line written to stdin now would start a turn of its own after it. */
   compacting: boolean = false;
-  /** A subagent's own `compact` call is being carried out inside its turn: the CLI was interrupted
-   *  after dsh answered the call, and the turn loop runs `/compact` on it when the interrupted
-   *  turn's result arrives, then carries on with a prompt of its own. */
-  rolloverCompact: boolean = false;
+  /** A subagent's own `compact` call is being carried out inside its turn. `armed` once dsh has
+   *  handed the CLI its tool results: the CLI is interrupted when it asks the model again, with the
+   *  results and every line it held queued already in the conversation. `interrupted` from then
+   *  until the stopped turn's result, where the turn loop runs `/compact` and carries on with a
+   *  prompt of its own. */
+  rollover?: "armed" | "interrupted";
   dshIds?: Set<string>;
   dshCalls?: Map<string, DshCall>;
   relayed?: Set<string>;

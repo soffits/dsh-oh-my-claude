@@ -9034,30 +9034,39 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     return true;
   }
 
-  /** A subagent called `compact` and dsh has just handed the CLI that call's result: stop the CLI's
-   *  turn here, so that the turn loop can run `/compact` on it when it answers and carry the task on
-   *  (`dispatch`, `rolloverCompaction`). Nothing happens when no compaction was asked for, or the
-   *  interrupt could not be written; the stored text then waits for an automatic compaction. */
+  /** A subagent called `compact` and dsh has just handed the CLI its tool results: have the turn loop
+   *  stop the CLI at its next model request (`stopForRollover`), run `/compact` on it when it answers
+   *  and carry the task on (`rolloverCompaction`). Not stopped right here: an interrupt that beats
+   *  the results makes the CLI refuse them, though the tools ran, and run each line it holds queued
+   *  as a turn of its own ahead of `/compact` (probed on 2.1.355). */
   armRollover(sessionId: string, proc: ClaudeProcess): void {
     if (!this.config.subagentCompactNow || !this.isSubagentSession(sessionId)) {
       return;
     }
 
-    if (!this.requestedCompactions.has(sessionId) || proc.rolloverCompact) {
-      return;
-    }
-
-    if (this.interruptCli(proc)) {
-      proc.rolloverCompact = true;
+    if (this.requestedCompactions.has(sessionId)) {
+      proc.rollover ??= "armed";
     }
   }
 
-  /** The turn's CLI answered the interrupt `armRollover` sent: run `/compact` on it, with what the
+  /** The CLI is asking the model again, so the tool results and its queued lines are in: stop it for
+   *  an armed compaction. When the interrupt cannot be written, the stored text waits for an
+   *  automatic compaction. */
+  private stopForRollover(sessionId: string, proc: ClaudeProcess): void {
+    if (proc.rollover !== "armed") {
+      return;
+    }
+
+    const wanted = this.requestedCompactions.has(sessionId);
+    proc.rollover = wanted && this.interruptCli(proc) ? "interrupted" : undefined;
+  }
+
+  /** The turn's CLI answered the interrupt `stopForRollover` sent: run `/compact` on it, with what the
    *  subagent asked to keep, and say how the task goes on. The prompt that follows opens a new CLI
    *  turn, read by the same step, so the parent sees one long answer. */
   private async rolloverCompaction(sessionId: string, proc: ClaudeProcess, signal?: AbortSignal) {
     const ask = this.requestedCompactions.get(sessionId);
-    proc.rolloverCompact = false;
+    proc.rollover = undefined;
 
     // The request stays until the compaction is done: `/compact` takes its keep text and tail from it.
     const outcome = await this.compactOnCli(sessionId, signal, true).finally(() => {
@@ -9830,9 +9839,11 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     };
 
     const dropRollover = () => {
-      proc.rolloverCompact = false;
+      proc.rollover = undefined;
       this.requestedCompactions.delete(options.sessionId);
     };
+
+    const stopForRollover = () => this.stopForRollover(options.sessionId, proc);
 
     const rolloverCompaction = () =>
       this.rolloverCompaction(options.sessionId, proc, options.signal);
@@ -9873,10 +9884,20 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         return "retry";
       }
 
-      // The answer to the interrupt a subagent's own compact call armed. A turn that had already
-      // ended on its own (a plain success) is just the end of the turn.
-      if (event.type === "result" && proc.rolloverCompact) {
-        if (event.is_error !== true && event.subtype === "success") {
+      // The CLI's own model request, not a nested agent's.
+      if (
+        event.type === "system" &&
+        event.subtype === "status" &&
+        event.status === "requesting" &&
+        !tr.nested
+      ) {
+        stopForRollover();
+      }
+
+      // The answer to the interrupt a subagent's own compact call led to. A turn that ended before
+      // the interrupt, or on its own (a plain success), is just the end of the turn.
+      if (event.type === "result" && proc.rollover) {
+        if (proc.rollover === "armed" || (event.is_error !== true && event.subtype === "success")) {
           dropRollover();
         } else {
           const result = await rolloverCompaction();
@@ -11907,7 +11928,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   }
 
   /** Offer a dsh tool call from the MCP bridge to the session's live turn. Undefined when no turn
-   *  can take it (idle process, a relay already pending); the bridge then executes it directly. */
+   *  can take it (idle process, a relay already pending, or a compaction reading the CLI, which has
+   *  no dsh step to run a tool in); the bridge then executes it directly. */
   relay(
     sessionId: string,
     toolName: string,
@@ -11917,11 +11939,11 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   ): Promise<RelayResult> | undefined {
     const proc = this.processes.get(registryKey(this.providerId, sessionId));
 
-    if (!proc?.alive || !proc.busy || proc.relays.size > 0) {
+    if (!proc?.alive || !proc.busy || proc.compacting || proc.relays.size > 0) {
       // Why a dsh tool ran in the bridge instead of dsh's loop; goal tools refuse the bridge path.
       void trace(
         join(this.stateDir, "resume.log"),
-        `relay ${toolName} for ${sessionId} declined: alive=${String(proc?.alive)} busy=${String(proc?.busy)} pending=${proc?.relays.size ?? 0} toolUse=${toolUseId ?? "?"}`,
+        `relay ${toolName} for ${sessionId} declined: alive=${String(proc?.alive)} busy=${String(proc?.busy)} compacting=${String(proc?.compacting)} pending=${proc?.relays.size ?? 0} toolUse=${toolUseId ?? "?"}`,
       );
 
       return undefined;
