@@ -74,7 +74,7 @@ export declare function dshToolsGuidance(tools?: ReadonlyArray<ToolSchema>, buil
  * Hooks that carry the plugin's part into Claude Code's own compactions, the ones no `/compact`
  * argument reaches: the CLI compacts by itself mid-turn when the context fills.
  *
- * `PreCompact` for the `auto` trigger prints the people and work sections every summary gets
+ * `PreCompact` for the `auto` trigger prints the people, work and skills sections every summary gets
  * (without them the summary came back in English with the people's words only as quotes, and
  * replies to someone writing another language drifted into English after it), then the text the
  * model stored with the `compact` tool, if any: Claude Code adds a PreCompact hook's output to the

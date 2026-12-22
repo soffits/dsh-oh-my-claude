@@ -414,10 +414,20 @@ export const WORK_INSTRUCTIONS =
   "approaches that failed and why, and work still pending or running; mark what was done apart " +
   "from what was only proposed.";
 
-/** The whole `/compact` argument: the people section and the work section, then each further
+/**
+ * What every summary says about skills. A skill's text reaches Claude as the result of dsh's
+ * `skill` tool, so it is summarized away like any other result, and Claude Code re-attaches only
+ * the skills its own Skill tool loaded.
+ */
+export const SKILL_INSTRUCTIONS =
+  "The summary does not carry the text of loaded skills, and a paraphrase of a skill is not the " +
+  "skill. Name every skill loaded in this conversation, those an earlier summary listed included, " +
+  "with the work it covers, and say to load it again before continuing that work.";
+
+/** The whole `/compact` argument: the people, work and skills sections, then each further
  *  note there is, in order (the verbatim-tail note, what the model asked to keep). */
 export const summaryInstructions = (...notes: Array<string | undefined>): string =>
-  [PEOPLE_INSTRUCTIONS, WORK_INSTRUCTIONS, ...notes].filter(Boolean).join(" ");
+  [PEOPLE_INSTRUCTIONS, WORK_INSTRUCTIONS, SKILL_INSTRUCTIONS, ...notes].filter(Boolean).join(" ");
 
 /** The boundary row as the CLI wrote it; only the metadata is touched. */
 
