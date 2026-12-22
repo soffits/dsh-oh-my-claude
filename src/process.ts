@@ -516,6 +516,8 @@ export type ClaudeEvent =
         tool_name?: string;
         input?: Record<string, JsonValue>;
         tool_use_id?: string;
+        /** subtype "hook_callback": the hook registered at `initialize` that fired. */
+        callback_id?: string;
         title?: string;
         description?: string;
         // subtype "elicitation": an MCP server asks the user for structured input.
