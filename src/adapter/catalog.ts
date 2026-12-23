@@ -774,19 +774,15 @@ export function mergeCatalog(
 
   const newestCli = dated.length > 0 ? Math.max(...dated) : Number.POSITIVE_INFINITY;
   const newer = (b: CatalogModel) => b.createdAt !== undefined && b.createdAt > newestCli;
-  // With a CLI lineup in hand, the CLI decides what is current. A base row stays only when the CLI
-  // reaches it through an alias that keeps its own id (`default`, a `[1m]` variant), so a session
-  // bound to the plain id still finds its row, or when the API lists it as newer than the CLI.
-  // Everything else is a model the CLI dropped, and it leaves the picker with the CLI that
-  // dropped it. Wrong for a session still bound to one of those that someone wants to keep: its
-  // turns run (dsh gates only a new pick on the list, and `resolveModelInfo` still finds the
-  // model's metadata), but `StaleModelRepair` moves it to its family's newest listed model when it
-  // is opened idle. A `modelPicker.options` row with the full id keeps a model listed.
+  // A row the Models API listed (it has a date) is served whether or not the installed CLI still
+  // offers it, so it stays: a listing without it reads as the model being gone, and a session on it
+  // is moved elsewhere. A row of the built-in table has no such proof, so beside a CLI lineup it
+  // stays only where an alias that keeps its own id (`default`, a `[1m]` variant) resolves to it.
   const reached = new Set(cli.map((c) => strip(c.resolvedModel).replace(/-\d{8}$/, "")));
 
   const keep = (b: CatalogModel) =>
     !emitted.has(b.id) &&
-    (cli.length === 0 || reached.has(b.id.replace(/-\d{8}$/, "")) || newer(b));
+    (cli.length === 0 || b.createdAt !== undefined || reached.has(b.id.replace(/-\d{8}$/, "")));
 
   const leftover = (b: CatalogModel): CatalogModel =>
     cli.length > 0 && newer(b) ? { ...b, description: serverText("modelNeedsCliUpdate") } : b;
@@ -1004,8 +1000,8 @@ export function resolveModelInfo(
   models: Array<ReturnType<typeof M>> = catalog.models,
   cap?: (typeof EFFORTS_ALL)[number],
 ): LlmResolvedModelInfo {
-  // The unmerged API cache sits between the listing and the table: a model the CLI dropped is
-  // gone from `models` but still needs its efforts and window, or a session bound to it fails
+  // The unmerged API cache sits between the listing and the table: a model the listing leaves out
+  // (an allowlist, a router) still needs its efforts and window, or a session bound to it fails
   // every turn that carries a stored effort (dsh refuses an effort the model does not list).
   const pool = [...models, ...catalog.models, ...KNOWN_MODELS];
 
