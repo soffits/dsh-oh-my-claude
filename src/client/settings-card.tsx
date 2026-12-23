@@ -186,7 +186,7 @@ function applyWorkspaceModel(ctx: ClientCtx, sessionId: string, live: () => bool
  * composer seat read `claude-code/claude-fable-5-1[1m]`: dsh names a selection by finding it in the
  * catalog and prints the raw pair when it is not there (owner, 2026-09-17). Same model, new
  * spelling, so the repair is a plain select; never while a turn runs, since a model change makes the
- * next turn respawn the process. An id with no living form is left alone, and so is every session
+ * next turn respawn the process. An id with no spelling of the same model left is left alone, and so is every session
  * on a box whose Claude Code goes through a router, where a missing row means something else.
  */
 export function StaleModelRepair({ sessionId, ctx }: { sessionId: string; ctx: ClientCtx }) {
@@ -245,8 +245,8 @@ function watchStaleModel(ctx: ClientCtx, sessionId: string): (() => void) | unde
 
     const pick = dir.select;
     // Only on a box that talks to Anthropic. Behind a router the list is the router's: a model
-    // missing from it is set aside, not renamed, and moving the session to its family's alias
-    // would put it on whatever the router sends that alias to, for good. Where the state
+    // missing from it is set aside, not renamed, and picking another spelling would put the
+    // session on whatever the router sends it to, for good. Where the state
     // cannot be told nothing is moved either. An older server sends no state and is repaired
     // as before; a failed read repairs nothing, and the next open asks again.
     void (async () => {

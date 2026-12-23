@@ -42,15 +42,15 @@ const row = (id: string): CliModel => ({
   efforts: [],
 });
 
-// With a CLI lineup, the CLI decides what is current: a table row it does not offer leaves.
+// Beside a CLI lineup, a built-in table row the CLI does not offer leaves: nothing says it is served.
 {
   const ids = mergeCatalog([row("claude-opus-5-5")], KNOWN_MODELS).map((m) => m.id);
   assert.deepEqual(ids, ["claude-opus-5-5"], "the table adds no row beside the CLI's lineup");
   assert.equal(mergeCatalog([], KNOWN_MODELS).length, KNOWN_MODELS.length, "no lineup: the floor");
 }
 
-// A base row the CLI reaches through an alias that keeps its own id stays, so a session bound to
-// the plain id still finds its row; so does an API row newer than the CLI, marked for an update.
+// What the Models API lists is served, so it stays beside the CLI's lineup: the plain id behind an
+// alias, a row newer than the CLI (marked for an update) and one the CLI no longer offers.
 {
   const cli: Array<CliModel> = [
     {
@@ -71,16 +71,31 @@ const row = (id: string): CliModel => ({
   const ids = new Set(merged.map((m) => m.id));
   assert.ok(ids.has("claude-fable-5-1"), "the plain id behind a [1m] alias stays");
   assert.match(merged.find((m) => m.id === "claude-next-9")?.description ?? "", /update/i);
-  assert.ok(!ids.has("claude-old-1"), "an API row older than the CLI's lineup leaves");
+  assert.ok(ids.has("claude-old-1"), "an API row older than the CLI's lineup stays");
+  assert.equal(merged.find((m) => m.id === "claude-old-1")?.description, undefined, "unmarked");
+}
+
+// The CLI moves its Opus row on to a new model while the API still serves the one before.
+{
+  const base = [
+    modelFromApi({ id: "claude-opus-5-6", created_at: "2026-12-21T00:00:00Z" }),
+    modelFromApi({ id: "claude-opus-5-5", created_at: "2026-09-21T00:00:00Z" }),
+  ];
+
+  assert.deepEqual(
+    mergeCatalog([{ ...row("claude-opus-5-6"), value: "opus" }], base).map((m) => m.id),
+    ["claude-opus-5-6", "claude-opus-5-5"],
+  );
 }
 
 // A stale API cache that holds none of the CLI's models cannot date the lineup, so none of its rows
-// is called newer than the CLI and all of them leave.
+// is called newer than the CLI.
 {
   const base = [modelFromApi({ id: "claude-opus-4-1", created_at: "2025-08-01T00:00:00Z" })];
-  assert.deepEqual(
-    mergeCatalog([row("claude-opus-5-5")], base).map((m) => m.id),
-    ["claude-opus-5-5"],
+  const merged = mergeCatalog([row("claude-opus-5-5")], base);
+  assert.equal(
+    merged.find((m) => m.id === "claude-opus-4-1")?.description,
+    undefined,
     "an undated lineup marks nothing as newer",
   );
 }
@@ -98,7 +113,7 @@ const row = (id: string): CliModel => ({
   );
 }
 
-// A model the CLI dropped leaves the listing but keeps its metadata: a session bound to it still
+// A model a listing leaves out (an allowlist) keeps its metadata: a session bound to it still
 // resolves its efforts and window from the API cache, or every turn with a stored effort fails.
 {
   writeFileSync(
@@ -124,8 +139,17 @@ const row = (id: string): CliModel => ({
   );
   const offline = () => Promise.reject(new Error("offline"));
   const listed = await getCatalog(offline, [row("claude-opus-5-5")]);
-  assert.ok(!listed.some((m) => m.id === "claude-gone-7"), "the dropped model is not listed");
-  const info = resolveModelInfo("claude-code", "claude-gone-7", listed);
+  assert.ok(
+    listed.some((m) => m.id === "claude-gone-7"),
+    "a cached API model is listed",
+  );
+
+  const info = resolveModelInfo(
+    "claude-code",
+    "claude-gone-7",
+    listed.filter((m) => m.id !== "claude-gone-7"),
+  );
+
   assert.deepEqual(
     info.reasoning?.efforts.map((e) => e.id),
     ["low", "high"],

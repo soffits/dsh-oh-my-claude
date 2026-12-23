@@ -324,7 +324,8 @@ console.log("starters ok");
 // Workspace models: remember which Claude model a workspace last ran; cleared when blank or absent.
 const wsDir = tempDir("omc-ws-");
 
-// A remembered id the CLI has since renamed lands on the form the lineup still has.
+// A remembered id the CLI has since renamed lands on the form the lineup still has, and never on
+// another model.
 {
   const offered = [
     "default",
@@ -346,28 +347,16 @@ const wsDir = tempDir("omc-ws-");
     "claude-haiku-4-5",
     "a dated id lands on the undated one",
   );
-  assert.equal(
-    livingModelId("sonnet[1m]", offered),
-    "claude-sonnet-5",
-    "a retired 1M alias lands on its family's newest id",
-  );
-  assert.equal(
-    livingModelId("claude-opus-4-1", offered),
-    undefined,
-    "a 200k id never widens to the 1M alias",
-  );
-  assert.equal(
-    livingModelId("claude-opus-4-1[1m]", offered),
-    "opus[1m]",
-    "a retired 1M id takes the family's 1M alias",
-  );
-  assert.equal(
-    livingModelId("claude-fable-4-20250101", offered),
-    "claude-fable-5-1",
-    "a retired dated id takes the family's first offered id",
-  );
-  assert.equal(livingModelId("claude-gone-9", offered), undefined, "unknown family: nothing");
-  assert.equal(livingModelId("default", ["sonnet"]), undefined, "`default` is no family");
+
+  for (const gone of [
+    "sonnet[1m]",
+    "claude-opus-4-1",
+    "claude-opus-4-1[1m]",
+    "claude-fable-4-20250101",
+    "claude-gone-9",
+  ]) {
+    assert.equal(livingModelId(gone, offered), undefined, `${gone} takes no other model`);
+  }
 }
 
 let wsModels = await loadWorkspaceModels(wsDir);
