@@ -25,6 +25,7 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 - The plugin no longer asks to run on dsh 0.4 prereleases: `engines.dsh` and the dsh peer ranges now end at `<0.4.0-0`. 1.8.1 and 1.8.2 declare `<0.4.0`, which semver with prereleases counts 0.4.0 prereleases into (#419).
 - A prompt sent while Claude was still in a turn, which Claude took into that turn, no longer waits for a second answer that never comes.
 - The log no longer warns once per session about an unhandled `command_lifecycle` event: Claude Code now sends it around slash commands, and there is nothing to show for it.
+- With `resumeAfterRestart: false`, a Claude that outlived a dsh restart no longer gets the cut turn's prompt a second time when another plugin continues that turn.
 - With `resumeAfterRestart: false` a session is not told which dsh background jobs a restart lost: the plugin that continues cut turns names them.
 
 ## [1.8.2] - 2026-12-24
