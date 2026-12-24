@@ -8,12 +8,34 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ### Added
 
-- `titleModel: ""` titles a session with the model it runs on. The request goes to a one-shot on that model instead of the live process's `generate_session_title`, which always answers with the CLI's own small model; Claude Code's own session list is then not renamed to dsh's title. The default, `haiku`, works as before. Thanks to @soffits (#428)
-- `/compact` takes instructions in a Claude session, such as `/compact keep the file paths`. Picking it from the slash menu with Tab leaves the cursor after `/compact ` for them, and Enter with nothing typed compacts as before. Typed during a turn, a line with instructions waits in the queue; it used to go to Claude as ordinary text. On another provider's model instructions are refused, since dsh's compaction takes none, and bare `/compact` runs dsh's compaction there. Thanks to @magalz (#429)
-- Shared folders: a box can be told that a folder on this PC is another path there, such as a NAS share both have mounted. A session in it that runs on the box starts in that same folder instead of the box's home, and the panel reads and saves its project files there. Open it from the box's row in Settings → Boxes, which offers the shares it finds on both machines. Thanks to @magalz (#433)
 - `subagentCompactNow` (off by default): a subagent's own `compact` call compacts at its next step. The CLI is interrupted once it has the step's tool results, runs `/compact` with the kept text, and the same turn carries on from the summary.
 - After every compaction the model gets the open items of its task list back, word for word and once, on Claude and on other routes, in subagents too. Finished items are left out, and a list with nothing open adds nothing. Until now the list survived only as far as the summary happened to mention it.
 - A compaction summary of a Claude session names the skills loaded so far and says to load them again before continuing their work. A skill's text is summarized away with the other tool results, and the model carried on without its rules.
+
+### Changed
+
+- The second opinion sends every changed file and the prompt as they are. The filter for text that looks like a secret, new in 1.8.2 for tracked files and prompts, is left out here.
+
+### Fixed
+
+- A model the installed Claude Code drops from its lineup, but the Models API still serves, stays in the picker. It used to leave the list, so a session on it was moved to a newer model of the same family: by this plugin when it was opened, and by other plugins that switch a session off an unlisted model.
+- A remembered or open session model is only respelled (the `[1m]` suffix, a date stamp). One with no listed spelling is no longer swapped for another model of its family.
+- A subagent's `compact` call could hang its turn for hours when a message was waiting for Claude, as after a dsh restart. The compaction started before Claude had taken in the last tool results, so those were refused, the waiting message ran first, and the tools it called were never answered. The compaction now starts once Claude has the results and the message, and a tool called while any compaction runs is run by the MCP bridge.
+- Plan mode knows dsh 0.3's tool names: `list_host` is allowed as a read, and the names dsh 0.3 no longer has (`cordis_inspect_list`, `cordis_inspect_query`, `list_session`, `list_workspace`) are off the read-only list. The document tools (`document_*`, formerly `office_*`) and `enter_worktree`/`exit_worktree` stay refused while planning.
+- The plugin no longer asks to run on dsh 0.4 prereleases: `engines.dsh` and the dsh peer ranges now end at `<0.4.0-0`. 1.8.1 and 1.8.2 declare `<0.4.0`, which semver with prereleases counts 0.4.0 prereleases into (#419).
+- A prompt sent while Claude was still in a turn, which Claude took into that turn, no longer waits for a second answer that never comes.
+- The log no longer warns once per session about an unhandled `command_lifecycle` event: Claude Code now sends it around slash commands, and there is nothing to show for it.
+- With `resumeAfterRestart: false` a session is not told which dsh background jobs a restart lost: the plugin that continues cut turns names them.
+
+## [1.8.2] - 2026-12-24
+
+dsh: runs on 0.3.0-alpha.1 through 0.4.0-alpha.1; built and tested on 0.4.0-alpha.1. On dsh 0.2.3, stay on 1.7.6 (npm tag `dsh-0.2.3`).
+
+### Added
+
+- `titleModel: ""` titles a session with the model it runs on. The request goes to a one-shot on that model instead of the live process's `generate_session_title`, which always answers with the CLI's own small model; Claude Code's own session list is then not renamed to dsh's title. The default, `haiku`, works as before. Thanks to @soffits (#428)
+- `/compact` takes instructions in a Claude session, such as `/compact keep the file paths`. Picking it from the slash menu with Tab leaves the cursor after `/compact ` for them, and Enter with nothing typed compacts as before. Typed during a turn, a line with instructions waits in the queue; it used to go to Claude as ordinary text. On another provider's model instructions are refused, since dsh's compaction takes none, and bare `/compact` runs dsh's compaction there. Thanks to @magalz (#429)
+- Shared folders: a box can be told that a folder on this PC is another path there, such as a NAS share both have mounted. A session in it that runs on the box starts in that same folder instead of the box's home, and the panel reads and saves its project files there. Open it from the box's row in Settings → Boxes, which offers the shares it finds on both machines. Thanks to @magalz (#433)
 
 ### Changed
 
@@ -23,13 +45,6 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ### Fixed
 
-- A model the installed Claude Code drops from its lineup, but the Models API still serves, stays in the picker. It used to leave the list, so a session on it was moved to a newer model of the same family: by this plugin when it was opened, and by other plugins that switch a session off an unlisted model.
-- A remembered or open session model is only respelled (the `[1m]` suffix, a date stamp). One with no listed spelling is no longer swapped for another model of its family.
-- A subagent's `compact` call could hang its turn for hours when a message was waiting for Claude, as after a dsh restart. The compaction started before Claude had taken in the last tool results, so those were refused, the waiting message ran first, and the tools it called were never answered. The compaction now starts once Claude has the results and the message, and a tool called while any compaction runs is run by the MCP bridge.
-- Plan mode knows dsh 0.3's tool names: `list_host` is allowed as a read, and the names dsh 0.3 no longer has (`cordis_inspect_list`, `cordis_inspect_query`, `list_session`, `list_workspace`) are off the read-only list. The document tools (`document_*`, formerly `office_*`) and `enter_worktree`/`exit_worktree` stay refused while planning.
-- The plugin no longer asks to run on dsh 0.4 prereleases: `engines.dsh` and the dsh peer ranges now end at `<0.4.0-0`. 1.8.1 declared `<0.4.0`, which semver with prereleases counts 0.4.0 prereleases into (#419).
-- A prompt sent while Claude was still in a turn, which Claude took into that turn, no longer waits for a second answer that never comes.
-- The log no longer warns once per session about an unhandled `command_lifecycle` event: Claude Code now sends it around slash commands, and there is nothing to show for it.
 - Claude follows a message that you or another agent sends while it waits for a dsh tool, such as a running job or a subagent. It got the message inside the tool's result, took it for tool output and often ignored it. Thanks to @John-UNOwen (#447)
 - A session running a model the installed Claude Code does not know yet no longer hides that model's newer siblings from the picker. The CLI lists the id it was given as "Custom model", and that row counted as part of its lineup. Thanks to @soffits (#446)
 - Refresh on the Boxes card works when no other box is saved. The row for this computer said to install Claude Code and press Refresh, but the button could not be pressed, and the picker kept saying "Claude Code not found".
@@ -76,12 +91,14 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 - A model you add by hand is shown under its own name. `claude-opus-5` could read "Claude Opus 5.5".
 - A new skill's description may hold `#`, `:` and quotes. Claude read it only up to the `#`, or not at all.
 - When the computer is short of memory, sessions started together give up at the limit you set, not one limit after the other.
+- The second opinion also holds back a file with a login pair (`auth = "name:password"`), a password piped into `--password-stdin`, or a Kubernetes Secret with its values, also when only a line far below its `kind` changed, in YAML or JSON. The docs now say what it cannot recognise.
 - A message no longer fails with "keeper … did not answer" when the computer is so busy that starting Claude takes longer than eight seconds. It waits up to two minutes, and still fails at once when Claude's helper process ends before it is ready. Stop works during that wait, and the stopped prompt goes out with your next message.
 - A message that waited in the queue over a dsh restart comes back at once when Claude has already answered. It could take a minute.
 - A session whose Claude was still starting when dsh went down goes on after the restart. It used to stand still until somebody wrote in it.
 - When a turn fails after Claude has written something (a refusal, an overloaded server, a usage limit, a Claude process that died), that text stays in the chat with the error below it. It used to disappear and could only be read in Trajectory.
 - The Changes tab shows a file name with an accent, a quote, a tab or a backslash as it is on disk. `ñ.txt` used to read `"\303\261.txt"`, and the second opinion could not open a new file with such a name.
 - The second opinion shows what it found in a file whose name holds a space. Such a finding was dropped.
+- The second opinion no longer sends a changed file that looks like a secret to the reviewing model when git tracks the file, such as a committed `.env`. Until now only new files were held back. Text counts as well as the name: a password, token or key on any line of the change keeps the whole file here, and the card lists it. A prompt that seems to hold a secret is not sent either.
 - A message sent to a session whose Claude was stopped with a background command still running gets its answer. Claude first deals with the leftover command, and that used to end the turn with nothing but "Task stopped".
 - Stop right after sending now stops the message. Claude could still answer it, because Stop only reaches work that has begun. The message is taken back and goes out with the next one, also when Claude was busy with a leftover command or had already written something about it.
 - A prompt holding a Unicode line separator, common in text copied from a web page or a PDF, reaches Claude. It used to vanish without an error.
@@ -133,7 +150,7 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 - Narrowing a session's access no longer starts a new Claude on the next turn.
 - A session that was waiting in a dsh tool when dsh restarted, such as a lead waiting for a subagent or a subagent waiting for a background job, is continued after the restart like any other.
 - A Claude that works on by itself after a restart is no longer ended to make room for another one. `maxProcesses` counted it as idle.
-- After a dsh restart, a session is told once which of its dsh background jobs were lost, with their ids and commands. Nothing is run again, and a stopped session stays stopped. With `resumeAfterRestart: false` nothing is said, since the plugin that continues cut turns names the lost jobs.
+- After a dsh restart, a session is told once which of its dsh background jobs were lost, with their ids and commands. Nothing is run again, and a stopped session stays stopped.
 - Changing a session's access reaches a running Claude at once, wherever you change it: the shield, `/permission` or another tab. Moving off Full access while Claude works used to wait for the end of the turn. Full access for a Claude that was started with less begins with the next turn.
 - When dsh's approval policy refuses a command without asking anyone, Claude is no longer told that you denied it.
 - After a dsh restart, the saved slash commands are back in the menu at once. An open tab no longer sends over a thousand requests in the first ten seconds to rebuild it.
