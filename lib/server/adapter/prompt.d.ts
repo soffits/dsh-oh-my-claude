@@ -94,16 +94,22 @@ export declare function isCliCommandLine(text: string, known: ReadonlyArray<stri
  * paragraph for its entire system prompt, from the first model switch on.
  */
 export declare function dshSystemPrompt(messages: ReadonlyArray<LooseMessage> | undefined, system?: string): string | undefined;
+/** Where dsh's own history ends: a reply, or the checkpoint, which may have no reply left behind it
+ *  (dsh 0.4 folds every answered step). Whether Claude heard it is `heardIn`'s question. */
+export declare const endsHistory: (m: LooseMessage | undefined) => boolean;
 /**
  * Pick the messages that go into this call. Fresh: the whole transcript, since `claude -p` is
  * stateless. Resuming: what came after Claude's own last reply (`own` names this route's
  * provider), so the turns another model made while the session ran elsewhere reach Claude too;
  * without that its transcript skipped from its own last reply to the new prompt. A tool result
  * rides along only when the call it answers is in the same slice: another model's tool use is
- * transcript Claude never saw, while Claude's own results already sit in its session.
+ * transcript Claude never saw, while Claude's own results already sit in its session, except the
+ * `unheard` calls, whose Claude died before it read them.
  * `developer` keeps dsh's developer messages with text (see `isTurn`).
+ * `heard` says whether Claude has a reply or a checkpoint and all before it (`heardIn`); without
+ * it, its own replies count and a checkpoint does not.
  */
-export declare function selectTurns(messages: Array<LooseMessage> | undefined, resuming: boolean, own?: string, developer?: boolean): Array<LooseMessage>;
+export declare function selectTurns(messages: Array<LooseMessage> | undefined, resuming: boolean, own?: string, developer?: boolean, unheard?: ReadonlySet<string>, heard?: (m: LooseMessage) => boolean): Array<LooseMessage>;
 /** The most of one tool's input or output another model's transcript carries into the prompt. */
 export declare const TOOL_TEXT_CAP = 2000;
 /** dsh's instruction bundle repeats files Claude Code already loads on its own (`CLAUDE.md` in the
@@ -114,10 +120,11 @@ export declare function withoutNativeInstructions(text: string): string;
 /** What Claude Code adds of its own that dsh's turn may carry a copy of: the CLAUDE.md files it
  *  loads, and the body of a skill it expands from a `/name` line. Each `true` means the CLI adds it,
  *  so dsh's copy is left out; `isolate` turns CLAUDE.md loading off and `verbatimPrompts` turns
- *  slash expansion off, and then dsh's copy is the only one and stays. */
+ *  slash expansion off, and then dsh's copy is the only one and stays. For `skills` a list names
+ *  the ones this session's CLI has, and `true` goes by the box-wide list (`cliCommands`). */
 export interface NativeCopies {
     claudeMd: boolean;
-    skills: boolean;
+    skills: boolean | ReadonlyArray<string>;
 }
 /** Claude Code as it runs by default: it adds both. */
 export declare const CLI_COPIES: NativeCopies;
@@ -176,7 +183,9 @@ export declare const IMAGE_EXT: Map<string, string>;
  * inline on the stdin line, which lets Claude see it and nothing more: no path, so no Read, no
  * edit, no handing it to a subagent. dsh's own store names an image by hash with no extension, so
  * the note points at the copy `keepImageCopy` wrote. Files need nothing here: dsh replaces a file
- * block with a line naming its stored path before any provider sees the turn.
+ * block with a line naming its stored path before any provider sees the turn. An image of the turn
+ * that is not in `images` never loaded, and its note says it is missing: without one Claude read
+ * "(see attached)" with nothing attached.
  */
 export declare function attachmentNotes(turns: Array<LooseMessage>, images: ReadonlyArray<LoadedImage>): string;
 /** How long one attachment may take to reach a box: before a prompt, and at a step boundary,

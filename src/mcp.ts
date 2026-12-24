@@ -13,7 +13,7 @@
 // server route is registered either way, and is the fallback when the listener cannot start.
 import { TYPED_META } from "./typed-steers.js";
 import { setTimeout as sleep } from "node:timers/promises";
-import { idOf, isRec } from "./decode.js";
+import { idOf, isImageRef, isRec } from "./decode.js";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -32,6 +32,7 @@ import type { RelayResult } from "./process.js";
 import type {
   Agent,
   DshToolsRegistry,
+  ImageAttachmentRef,
   JsonValue,
   PluginContext,
   ModelRoute,
@@ -42,7 +43,7 @@ import type {
 import { asSessionId } from "./dsh.js";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import type { MessageSource } from "@deepseek-ai/dsh-llm";
-import { resolvedAgent } from "./adapter/turn.js";
+import { loadRelayImages, resolvedAgent } from "./adapter/turn.js";
 import { PLAN_REFUSAL, planRefuses } from "./plan-gate.js";
 
 /** The MCP tool `_meta` key Claude Code reads to load a tool up front instead of deferring it. */
@@ -351,8 +352,11 @@ export async function openSession(
   const cwd =
     sessionOf?.header?.cwd ?? (sessionOf ? ctx.sessions.get(sessionOf.id)?.header?.cwd : undefined);
 
-  const workspaceId =
-    str(args.workspaceId) ?? ctx.workspaceRegistry.list().find((w) => w.path === cwd)?.id;
+  // dsh answers which workspace a folder belongs to; a folder that is gone belongs to none.
+  const here = async () =>
+    cwd ? await ctx.workspaceRegistry.resolveByPath(cwd).catch(() => undefined) : undefined;
+
+  const workspaceId = str(args.workspaceId) ?? (await here())?.id;
 
   const agentPreset = str(args.agentPreset);
 
@@ -715,6 +719,12 @@ const textOf = (blocks: JsonValue): string =>
     )
     .join("\n");
 
+/** The reply content for a tool's result: its text, then the images loaded for it. */
+const contentOf = ({ text, images = [] }: RelayResult): CallResult["content"] => [
+  { type: "text", text },
+  ...images.map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mediaType })),
+];
+
 /** One tool as tools/list offers it. */
 interface ListedTool {
   name: string;
@@ -797,6 +807,8 @@ export interface RpcEnv {
   /** `deferTools` patterns: tools that stay behind ToolSearch although dsh loads them up front. */
   deferTools?: ReadonlyArray<string>;
   log?: (level: string, msg: string) => void;
+  /** dsh's image store, for the images of a tool that runs here rather than in a live turn. */
+  attachments?: PluginContext["attachments"];
 }
 
 /** The tool_use id Claude Code stamps on a tools/call (`_meta["claudecode/toolUseId"]`), which
@@ -885,6 +897,7 @@ export async function handleRpc(msg: JsonRpcRequest, env: RpcEnv): Promise<JsonR
     mode,
     hidden = HIDDEN,
     log,
+    attachments,
   } = env;
 
   // The bridge's own tools the host provided, by name; dsh never sees these.
@@ -986,13 +999,7 @@ export async function handleRpc(msg: JsonRpcRequest, env: RpcEnv): Promise<JsonR
         const relayed = relay ? await relay(name, args, signal, toolUseIdOf(msg)) : undefined;
 
         if (relayed) {
-          const result: CallResult = {
-            content: [{ type: "text", text: relayed.text }],
-          };
-
-          for (const image of relayed.images ?? []) {
-            result.content.push({ type: "image", data: image.data, mimeType: image.mediaType });
-          }
+          const result: CallResult = { content: contentOf(relayed) };
 
           if (relayed.isError) {
             result.isError = true;
@@ -1016,7 +1023,20 @@ export async function handleRpc(msg: JsonRpcRequest, env: RpcEnv): Promise<JsonR
         const returned = await tool.execute(args, exec);
         const rendered = tool.output?.render ? tool.output.render(args, returned) : returned;
 
-        return reply({ content: [{ type: "text", text: textOf(rendered) }] });
+        const blocks: Array<JsonValue> = Array.isArray(rendered) ? rendered : [rendered];
+        const refs: Array<ImageAttachmentRef> = [];
+
+        // dsh's loop is not there to load an image for the model, so its reference is loaded here.
+        const rest = blocks.filter((b) => {
+          const ref = isRec(b) && b.type === "image" ? b.attachment : undefined;
+
+          return !(isImageRef(ref) && refs.push(ref));
+        });
+
+        const ran: RelayResult = { text: textOf(rest), refs };
+        await loadRelayImages([ran], attachments, signal, (m) => log?.("warn", m));
+
+        return reply({ content: contentOf(ran) });
       } catch (error) {
         return failed(error);
       }
@@ -1488,6 +1508,7 @@ export function registerMcpBridge(
                 alwaysLoad: dshLoading?.(sessionId) === true,
                 deferTools: deferTools?.(sessionId),
                 log,
+                attachments: ctx.attachments,
               };
 
               const out = await handleRpc(msg, env);

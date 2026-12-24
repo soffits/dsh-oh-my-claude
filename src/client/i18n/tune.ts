@@ -9,6 +9,7 @@ export const en = {
   "tune.errOutput": "output limit must be a whole number between {min} and {max}",
   "tune.errNotJson": "settings.json is not valid JSON",
   "tune.errNotObject": "settings.json must be a JSON object",
+  "tune.errRule": "a rule is a tool name, optionally with a specifier: Bash(npm run:*)",
   "tune.errChangedOnDisk":
     "settings.json changed on disk; the tab now shows the new values, try again",
   "tune.errFableUnread":
@@ -24,13 +25,8 @@ export const en = {
   "tune.think.32k": "Ultrathink · 32k",
   "tune.savedNote":
     "Saved to Claude Code's settings.json; each takes effect the next time Claude spawns.",
-  "tune.toolActivity": "Tool activity",
-  "tune.toolInline": "Inline",
-  "tune.toolRows": "Native rows",
   "tune.rowsLocked":
     "Native rows are off: the rows this plugin writes are in a shape this dsh no longer loads ({reason}), so a session using them would not reopen. A plugin update fixes that, not a dsh one; the switch unlocks by itself once it lands.",
-  "tune.toolHelp":
-    "Inline: text and tool calls show as text, live, in the order they happen. Native rows: dsh's own tool cards, with the text streaming live between them on dsh 0.1.7; on 0.1.6 the chat looks idle while a step runs and the text lands in one bubble under the cards when it settles. Each steer starts a new step in rows mode. Applies from your next message, no restart.",
   "tune.outputStyle": "Output style",
   "tune.default": "Default",
   "tune.styleConcise": "Concise",
@@ -60,7 +56,7 @@ export const en = {
   "tune.needsCredits": "(needs usage credits)",
   "tune.modelListError": "Could not read the model list: {error}",
   "tune.creditsUnreadable":
-    "The usage credit state could not be read ({error}), so a Fable advisor stays off the list: with credits disabled the CLI refuses to start at all.",
+    "The usage credit state could not be read ({error}), so a Fable advisor cannot be picked: with credits disabled the CLI refuses to start at all.",
   "tune.fableCreditsBefore":
     "A Fable advisor bills to usage credits, which have to be enabled first. Open a terminal and run",
   "tune.fableCreditsAfter": "to review and enable them.",
@@ -86,7 +82,7 @@ export const en = {
   "tune.taskOutput": "Task output",
   "tune.taskOutputAria": "Characters of subagent output Claude receives",
   "tune.outputHelp":
-    "These two size what Claude receives, between {min} and {max} characters. The plugin's own tool text limit sizes only what this panel draws.",
+    "These two size what Claude receives, between {min} and {max} characters. The plugin's own tool text limit cuts only what the chat shows.",
   "tune.attribution": "Attribution",
   "tune.noAiTrailers": "No AI trailers",
   "tune.customText": "Custom text",
@@ -121,6 +117,7 @@ export const zh = {
   "tune.errOutput": "输出上限必须是 {min} 到 {max} 之间的整数",
   "tune.errNotJson": "settings.json 不是有效的 JSON",
   "tune.errNotObject": "settings.json 必须是 JSON 对象",
+  "tune.errRule": "规则是一个工具名称，可以附带限定条件：Bash(npm run:*)",
   "tune.errChangedOnDisk": "settings.json 已在磁盘上更改；标签页现在显示新值，请重试",
   "tune.errFableUnread": "无法设置 Fable 顾问：无法读取用量额度状态（{error}）。",
   "tune.errFableCredits": "Fable 顾问会消耗用量额度。请先在终端运行 /model fable 启用。",
@@ -132,13 +129,8 @@ export const zh = {
   "tune.think.10k": "深度思考 · 10k",
   "tune.think.32k": "超级思考 · 32k",
   "tune.savedNote": "保存到 Claude Code 的 settings.json；每项在 Claude 下次启动时生效。",
-  "tune.toolActivity": "工具活动",
-  "tune.toolInline": "内联",
-  "tune.toolRows": "原生卡片",
   "tune.rowsLocked":
     "原生卡片已关闭：本插件写入的卡片格式此 dsh 已不再加载（{reason}），使用它们的会话将无法重新打开。这需要插件更新而不是 dsh 更新；更新到位后此开关会自动解锁。",
-  "tune.toolHelp":
-    "内联：文本和工具调用以文本形式实时显示，按发生的顺序排列。原生卡片：使用 dsh 自己的工具卡片，在 dsh 0.1.7 上文本会在卡片之间实时流式显示；在 0.1.6 上，步骤运行时聊天看起来是空闲的，文本会在步骤结束后集中显示在卡片下方的一个气泡里。原生卡片模式下每次插话都会开始一个新步骤。从你的下一条消息起生效，无需重启。",
   "tune.outputStyle": "输出风格",
   "tune.default": "默认",
   "tune.styleConcise": "简洁",
@@ -167,7 +159,7 @@ export const zh = {
   "tune.needsCredits": "（需要用量额度）",
   "tune.modelListError": "无法读取模型列表：{error}",
   "tune.creditsUnreadable":
-    "无法读取用量额度状态（{error}），因此 Fable 顾问不在列表中：额度停用时 CLI 会完全拒绝启动。",
+    "无法读取用量额度状态（{error}），因此无法选择 Fable 顾问：额度停用时 CLI 会完全拒绝启动。",
   "tune.fableCreditsBefore": "Fable 顾问会消耗用量额度，需要先启用。打开终端运行",
   "tune.fableCreditsAfter": "以查看并启用。",
   "tune.advisorHelp": "比主模型弱的顾问不会用于主对话，但子智能体仍可能使用它。",
@@ -191,7 +183,7 @@ export const zh = {
   "tune.taskOutput": "任务输出",
   "tune.taskOutputAria": "Claude 接收的子智能体输出字符数",
   "tune.outputHelp":
-    "这两项设定 Claude 接收的量，在 {min} 到 {max} 字符之间。插件自身的工具文本上限只影响此面板的显示。",
+    "这两项设定 Claude 接收的量，在 {min} 到 {max} 字符之间。插件自身的工具文本上限只影响对话中的显示。",
   "tune.attribution": "署名",
   "tune.noAiTrailers": "无 AI 尾注",
   "tune.customText": "自定义文本",

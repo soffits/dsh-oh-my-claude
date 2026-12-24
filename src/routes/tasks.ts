@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { UNHANDLED } from "./context.js";
 import type { RouteHandler } from "./context.js";
 import type { RouteCtx } from "../sessions.js";
+import { serverText } from "../locale.js";
 import { errorText } from "../process.js";
 import { asSessionId } from "../dsh.js";
 import { listSubagentRuns, readSubagentRun } from "../subagent-runs.js";
@@ -107,13 +108,13 @@ export function tasksRoutes(c: RouteCtx): RouteHandler {
       const cwd = await sessionCwd(sid, sessionPersistence);
 
       if (!cwd) {
-        return json(res, 404, { error: "session not found" });
+        return json(res, 404, { error: serverText("sessionNotFound") });
       }
 
       try {
         const { box, cwd: at } = await targetOf(url, cwd);
-        const dir = await projectDirAt(box, at);
         const ids = [claudeIdOf(sid), sid];
+        const dir = await projectDirAt(box, at, ids);
         const agent = url.searchParams.get("agent");
 
         if (agent === null) {
@@ -123,7 +124,7 @@ export function tasksRoutes(c: RouteCtx): RouteHandler {
         const markdown = await readSubagentRun(box, dir, ids, agent);
 
         return markdown === null
-          ? json(res, 404, { ok: false, error: "no such subagent transcript" })
+          ? json(res, 404, { ok: false, error: serverText("subagentNoTranscript") })
           : json(res, 200, { ok: true, markdown });
       } catch (error) {
         return json(res, 500, { ok: false, error: errorText(error) });
@@ -150,7 +151,7 @@ export function tasksRoutes(c: RouteCtx): RouteHandler {
       const cwd = await sessionCwd(sid, sessionPersistence);
 
       if (!cwd) {
-        return json(res, 404, { error: "session not found" });
+        return json(res, 404, { error: serverText("sessionNotFound") });
       }
 
       try {
@@ -158,7 +159,8 @@ export function tasksRoutes(c: RouteCtx): RouteHandler {
         // what survives a restart, the transcript is the only record of the rest.
         const { box, cwd: at } = await targetOf(url, cwd);
         const durable = await readDurableTasks(box, at);
-        const folded = await sessionTranscript(box, await projectDirAt(box, at), sid, claudeIdOf);
+        const dir = await projectDirAt(box, at, [claudeIdOf(sid), sid]);
+        const folded = await sessionTranscript(box, dir, sid, claudeIdOf);
 
         const reply: ScheduledTasksReply = {
           ok: true,

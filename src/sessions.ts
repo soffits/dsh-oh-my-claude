@@ -9,15 +9,14 @@ import type { UiParts } from "./adapter/ui-parts.js";
 import { stringOf, isRec } from "./decode.js";
 import { livingModelId } from "./model-ids.js";
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, hostname } from "node:os";
 import {
   chmod,
   readdir,
   readFile,
+  realpath,
   writeFile,
-  rename,
   copyFile,
   stat,
   mkdir,
@@ -31,6 +30,7 @@ import {
   CLI_ECHO,
   lastModelOf,
   listTranscripts,
+  foldTranscriptAt,
   readTranscript,
   settingsEvents,
   spaced,
@@ -49,6 +49,7 @@ import { ClaudeUpdater, newer } from "./claude-update.js";
 import type { Exec } from "./claude-update.js";
 import {
   classifyReach,
+  joinWithKeyScript,
   loginUrlIn,
   reachScript,
   tailscaleStatus,
@@ -59,18 +60,24 @@ import type { Reach } from "./reach.js";
 import { spawn } from "node:child_process";
 import {
   childPath,
+  eachLineAt,
   farCwd,
   homeAt,
   isEnoent,
   listDirsAt,
   localCrumbs,
   makeDirAt,
+  linkTarget,
   readAt,
+  transcriptDirName,
   writeAt,
 } from "./remote-fs.js";
 import type { FsBox } from "./remote-fs.js";
 import type { TranscriptListItem } from "./transcript.js";
 import { isMemoryName } from "./memory.js";
+import { validateFolderRules } from "./box-folders.js";
+import type { FolderRule } from "./box-folders.js";
+import { mappedFolder } from "./adapter/config.js";
 import { localSettingsRoot, repoRoot } from "./repo.js";
 import { managedDir } from "./instructions.js";
 import { asSessionId, asWorkspaceId, CLAUDE_UPDATERS, CLAUDE_UPDATE_TICK } from "./dsh.js";
@@ -94,7 +101,7 @@ import type { FallbackRecord, HookRun, LiveTask } from "./translator.js";
 import { errorText } from "./process.js";
 import type { SteerAttachment } from "./process.js";
 import { currentLogVersion, loadSessionCatalog } from "./rows-probe.js";
-import { serverText } from "./locale.js";
+import { failureShown, scopeNeedsDirText, serverText } from "./locale.js";
 import { knownRefusal } from "./session-repair.js";
 import { healLog, probeLoad, rawLogPath, sweepRefusedLogs } from "./session-heal.js";
 import { pruneDeletedSessions } from "./state-prune.js";
@@ -110,6 +117,9 @@ import {
   loadWorkspaceModels,
   trace,
   writeJson,
+  resolveClaudeHome,
+  replaceFile,
+  serialQueue,
 } from "./state.js";
 import { boxProviderId } from "./accounts.js";
 import type { Account } from "./accounts.js";
@@ -146,6 +156,7 @@ import { testGateRoutes } from "./routes/test-gate.js";
 import { subagentLimitsRoutes } from "./routes/subagent-limits.js";
 import { memoryRoutes } from "./routes/memory.js";
 import { trustRoutes } from "./routes/trust.js";
+import { boxFoldersRoutes } from "./routes/box-folders.js";
 import { statusProblem, statusRoutes } from "./routes/status.js";
 import { acceptProgramRoutes } from "./routes/accept-program.js";
 import type { AcceptReply } from "./adapter/accept-program.js";
@@ -170,9 +181,6 @@ const LIST_WARM = Symbol.for("dsh-oh-my-claude.listWarm");
 
 /** After the heal sweep has started, so a boot's wakes and the sweep go first. */
 const LIST_WARM_DELAY_MS = 20_000;
-
-/** How long after `session/created` the kept session list is dropped a second time. */
-const SESSION_LOG_GRACE_MS = 2000;
 
 /** How long a thinking figure counts as current. The CLI sends one frame per delta while the model
  *  thinks, so anything older than a beat or two means it stopped and the status row should stop
@@ -209,18 +217,23 @@ const SEARCH_LIMIT = 100;
  * The files among `files` that mention `word`, case-insensitively: what `grep -ilF` answers, for
  * a box that has no grep (a Windows host). A file that cannot be read is left out.
  *
- * ponytail: reads every listed transcript whole, one at a time, and the scan after it reads the
- * matches a second time. Fine for the hundreds of files a box holds; stream them if a Windows box
- * with thousands of transcripts makes search slow.
+ * shortcut: reads every listed transcript to its end, one at a time, and the scan after it reads
+ * the matches a second time. Fine for the hundreds of files a box holds; stop at the first match
+ * if a Windows box with thousands of transcripts makes search slow.
  */
 async function filesMentioning(files: ReadonlyArray<string>, word: string): Promise<Array<string>> {
   const needle = word.toLowerCase();
   const found: Array<string> = [];
 
   for (const file of files) {
-    const text = await readFile(file, "utf8").catch(() => "");
+    let mentions = false;
 
-    if (text.toLowerCase().includes(needle)) {
+    // By lines, so a long transcript does not hold the event loop while it is read.
+    await eachLineAt({}, file, (line) => {
+      mentions ||= line.toLowerCase().includes(needle);
+    }).catch(() => {});
+
+    if (mentions) {
       found.push(file);
     }
   }
@@ -322,16 +335,31 @@ export function parseSettingsText(text: unknown): ParsedSettings {
   return { value };
 }
 
-/** Output of a probe command, or "" plus the failure text so the panel can show why. */
+/** Why a command failed, for the panel: what it printed on stderr, else node's own reason. Node
+ *  words a non-zero exit and a timeout as `Command failed:` plus the whole command line, and that
+ *  line can hold a key or an MCP server's token, so those two name only the program. */
+export function failureText(
+  cmd: string,
+  e: { message: string; code?: string | number | null; killed?: boolean },
+  stderr: string,
+): string {
+  const own = typeof e.code === "string" ? e.message : `Command failed: ${cmd}`;
+
+  return (stderr.trim() || (e.killed && e.code === null ? `${own} (timed out)` : own)).slice(
+    0,
+    300,
+  );
+}
+
 /**
- * One command's stdout, and the failure text when it did not exit 0 (stderr, else the spawn error,
- * which for a timeout is a bare "Command failed"). Stdout is kept on a failure too: `claude auth
+ * One command's stdout, and the failure text when it did not exit 0 (`failureText`). Stdout is kept on a failure too: `claude auth
  * status` prints its JSON and exits 1 on a logged-out box, and an ssh script exits with its last
  * command's status, so a combined probe that ends in it used to lose every answer before it.
  * `exit` is the status the command exited with, and absent when it never exited on its own (killed
  * by the timeout, never started): grep's 1 is "no match", which a timeout's empty stdout is not.
  * `missing` is set when `cmd` itself was not found (ENOENT), which callers tell apart from a CLI
  * that ran and said no.
+ * `input` goes to its stdin, for a value the process list must not show.
  */
 const run = (
   cmd: string,
@@ -339,16 +367,17 @@ const run = (
   env?: NodeJS.ProcessEnv,
   cwd?: string,
   timeout = 8000,
+  input?: string,
 ): Promise<{ out: string; error?: string; exit?: number; missing?: true }> =>
   new Promise((resolve) => {
-    execFile(cmd, args, { timeout, windowsHide: true, env, cwd }, (e, out, err) => {
+    const child = execFile(cmd, args, { timeout, windowsHide: true, env, cwd }, (e, out, err) => {
       if (!e) {
         resolve({ out, exit: 0 });
 
         return;
       }
 
-      const error = (err || e.message).trim().slice(0, 300);
+      const error = failureText(cmd, e, err);
 
       if (e.code === "ENOENT") {
         resolve({ out, error, missing: true });
@@ -360,6 +389,12 @@ const run = (
         typeof e.code === "number" && !e.killed ? { out, error, exit: e.code } : { out, error },
       );
     });
+
+    if (input !== undefined) {
+      // A command that ends before it reads makes the write fail; its exit already says why.
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(input);
+    }
   });
 
 /** A file at the plugin's root. Source runs from src/, the tsc build from lib/server/, so the
@@ -554,7 +589,7 @@ export function validateBoxes(input: unknown): ValidatedBoxes {
   }
 
   if (input.length > MAX_BOXES) {
-    return { error: `at most ${MAX_BOXES} boxes` };
+    return { error: serverText("boxesMax", { n: String(MAX_BOXES) }) };
   }
 
   const boxes: Array<Box> = [];
@@ -569,7 +604,7 @@ export function validateBoxes(input: unknown): ValidatedBoxes {
     const token = (stringOf(b.token) ?? "").trim();
 
     if (!name || name.length > 40) {
-      return { error: "each box needs a name (1-40 chars)" };
+      return { error: serverText("boxNameLength") };
     }
 
     let parsed: URL;
@@ -577,19 +612,19 @@ export function validateBoxes(input: unknown): ValidatedBoxes {
     try {
       parsed = new URL(url);
     } catch {
-      return { error: `"${name}": url must be absolute http(s)` };
+      return { error: serverText("boxAddress", { name }) };
     }
 
     if (!/^https?:$/.test(parsed.protocol)) {
-      return { error: `"${name}": url must be http(s)` };
+      return { error: serverText("boxAddress", { name }) };
     }
 
     if (token.length > 200) {
-      return { error: `"${name}": token too long` };
+      return { error: serverText("boxTokenLong", { name }) };
     }
 
     if (seen.has(url)) {
-      return { error: `"${name}": duplicate url` };
+      return { error: serverText("boxAddressTwice", { name }) };
     }
 
     seen.add(url);
@@ -625,6 +660,8 @@ export interface SshBox {
   host: string;
   /** How the host is reached, when it is a tunnel address rather than a plain ssh host. */
   via?: "tailscale" | "wireguard";
+  /** Folders of this PC the box has under another path; absent when there are none. */
+  folders?: Array<FolderRule>;
 }
 
 /** The provider id a box mounts under: `claude-code-<slug of name>`, so each box is an independent
@@ -646,7 +683,7 @@ export function validateSshBoxes(input: unknown): ValidatedSshBoxes {
   }
 
   if (input.length > MAX_BOXES) {
-    return { error: `at most ${MAX_BOXES} SSH boxes` };
+    return { error: serverText("sshBoxesMax", { n: String(MAX_BOXES) }) };
   }
 
   const boxes: Array<SshBox> = [];
@@ -659,7 +696,7 @@ export function validateSshBoxes(input: unknown): ValidatedSshBoxes {
     const host = (stringOf(b.host) ?? "").trim();
 
     if (!name || name.length > 40) {
-      return { error: "each SSH box needs a name (1-40 chars)" };
+      return { error: serverText("sshBoxNameLength") };
     }
 
     // The name has to slug to a non-empty, unique provider id, else two boxes would collide on one
@@ -667,33 +704,61 @@ export function validateSshBoxes(input: unknown): ValidatedSshBoxes {
     const id = sshBoxProviderId(name);
 
     if (id === "claude-code-") {
-      return { error: `"${name}": name needs a letter or digit` };
+      return { error: serverText("boxNameLetters", { name }) };
     }
 
     if (ids.has(id)) {
-      return { error: `"${name}": another box already uses that name` };
+      return { error: serverText("boxNameTwice", { name }) };
     }
 
     if (!host || host.length > 200) {
-      return { error: `"${name}": host is required (1-200 chars)` };
+      return { error: serverText("boxHostLength", { name }) };
     }
 
     if (!/^[A-Za-z0-9][A-Za-z0-9._@:%+-]*$/.test(host)) {
-      return { error: `"${name}": host has invalid characters` };
+      return { error: serverText("boxHostChars", { name }) };
     }
 
     if (hosts.has(host)) {
-      return { error: `"${name}": duplicate host ${host}` };
+      return { error: serverText("boxHostTwice", { name, host }) };
     }
 
     ids.add(id);
     hosts.add(host);
     const via = b.via === "tailscale" || b.via === "wireguard" ? b.via : undefined;
-    boxes.push(via === undefined ? { name, host } : { name, host, via });
+    const folders = validateFolderRules(b.folders ?? []);
+
+    if (folders.error !== undefined) {
+      return { error: folders.error };
+    }
+
+    const box: SshBox = { name, host };
+
+    if (via !== undefined) {
+      box.via = via;
+    }
+
+    if (folders.rules.length > 0) {
+      box.folders = folders.rules;
+    }
+
+    boxes.push(box);
   }
 
   return { boxes };
 }
+
+/** `boxes` with the folder rules each host has in `before`. A box list never carries rules of its
+ *  own: they have their own save (`PUT /box-folders`), so an old tab's list cannot undo one. */
+const keepingFolders = (
+  boxes: ReadonlyArray<SshBox>,
+  before: ReadonlyArray<SshBox>,
+): Array<SshBox> =>
+  boxes.map(({ folders: _sent, ...box }) => {
+    const folders = before.find((b) => b.host === box.host)?.folders;
+
+    return folders === undefined ? box : { ...box, folders };
+  });
 
 /** Read the SSH-boxes file and return the validated list, or [] when it is missing or corrupt, so
  *  a box list never throws on a gone or malformed file. */
@@ -759,25 +824,25 @@ export function validateRemoteWorkspaceInput(input: unknown): ValidatedRemoteWor
   const remoteCwd = (stringOf(b.remoteCwd) ?? "").trim();
 
   if (!name || name.length > 40) {
-    return { error: "name is required (1-40 chars)" };
+    return { error: serverText("remoteName") };
   }
 
   if (!host || host.length > 200 || !/^[A-Za-z0-9][A-Za-z0-9._@:%+-]*$/.test(host)) {
-    return { error: "a valid ssh host is required" };
+    return { error: serverText("remoteHost") };
   }
 
   // remoteCwd is single-quoted into a remote `cd`, so a newline or NUL is the only break-out risk;
   // require an absolute path since a quoted `~` does not expand.
   if (!remoteCwd || remoteCwd.length > 4096) {
-    return { error: "remote path is required" };
+    return { error: serverText("remotePath") };
   }
 
   if (/[\n\r\0]/.test(remoteCwd)) {
-    return { error: "remote path has invalid characters" };
+    return { error: serverText("remotePathChars") };
   }
 
   if (!remoteCwd.startsWith("/")) {
-    return { error: "remote path must be absolute (start with /)" };
+    return { error: serverText("remotePathAbsolute") };
   }
 
   return { value: { name, host, remoteCwd } };
@@ -938,7 +1003,7 @@ export async function cappedText(
   r: { text(): Promise<string>; body?: ReadableStream<Uint8Array> | null },
   max = PROBE_REPLY_MAX,
 ): Promise<string> {
-  const tooBig = () => new Error(`reply larger than ${max / 1_048_576} MB, not read`);
+  const tooBig = () => new Error(serverText("boxReplyBig", { mb: String(max / 1_048_576) }));
 
   if (!r.body) {
     const text = await r.text();
@@ -1065,15 +1130,15 @@ export async function probeBox(
     }
 
     if (r.status === 401 || r.status === 403) {
-      return { ok: false, error: "login required: add this box's dsh token" };
+      return { ok: false, error: serverText("boxNeedsToken") };
     }
 
     if (r.status === 404) {
-      return { ok: false, error: "dsh-oh-my-claude missing or too old on this box" };
+      return { ok: false, error: serverText("boxNeedsPlugin") };
     }
 
     if (!r.ok) {
-      return { ok: false, error: `HTTP ${r.status}` };
+      return { ok: false, error: serverText("boxStatus", { status: String(r.status) }) };
     }
 
     // The body is another instance of this plugin answering the same route with a JSON object;
@@ -1082,12 +1147,25 @@ export async function probeBox(
 
     return isJsonObject(answer)
       ? { ok: true, status: answer }
-      : { ok: false, error: "the box answered with something other than a JSON object" };
+      : { ok: false, error: serverText("boxNotPlugin") };
   } catch (error) {
+    // A page where the plugin's JSON should be: another program answers at that address.
+    if (error instanceof SyntaxError) {
+      return { ok: false, error: serverText("boxNotPlugin") };
+    }
+
     const cause =
       error instanceof Error && error.cause instanceof Error ? error.cause.message : undefined;
 
-    return { ok: false, error: (cause ?? errorText(error)).slice(0, 200) };
+    const timedOut = error instanceof Error && error.name === "TimeoutError";
+    const text = (cause ?? errorText(error)).slice(0, 200);
+
+    // `fetch` hangs the socket's own words (ECONNREFUSED, a DNS miss) on `cause`; bare, they do not
+    // say it is the box that is silent.
+    return {
+      ok: false,
+      error: cause !== undefined || timedOut ? serverText("boxNoAnswer", { detail: text }) : text,
+    };
   }
 }
 
@@ -1446,14 +1524,14 @@ async function sshTranscripts(
     const parsed: unknown = JSON.parse(r.out);
 
     if (!Array.isArray(parsed)) {
-      return { ok: false, error: "unexpected remote output" };
+      return { ok: false, error: serverText("boxSessionsUnread") };
     }
 
     // Our own lister prints TranscriptListItem[]; a row without an id is dropped, and the client
     // re-reads each other field defensively.
     return { ok: true, sessions: parsed.filter(isListItem) };
   } catch {
-    return { ok: false, error: "unparseable remote output" };
+    return { ok: false, error: serverText("boxSessionsUnread") };
   }
 }
 
@@ -1787,7 +1865,7 @@ export async function readPickerSettings(path: string): Promise<PickerSettings |
 }
 
 /** The mtime an editor sends back with its save; a body without one asks for no conflict check. */
-const mtimeOf = (body: Record<string, unknown>): number | undefined =>
+export const mtimeOf = (body: Record<string, unknown>): number | undefined =>
   typeof body.mtime === "number" && Number.isFinite(body.mtime) ? body.mtime : undefined;
 
 /**
@@ -1796,7 +1874,7 @@ const mtimeOf = (body: Record<string, unknown>): number | undefined =>
  * else's edit, and a whole-file write would put it back the way this tab last saw it. That edit
  * is the CLI rewriting settings.json while the tab sat open, or a second tab.
  */
-async function writeWithBackup(
+export async function writeWithBackup(
   box: FsBox,
   path: string,
   text: string,
@@ -1808,7 +1886,7 @@ async function writeWithBackup(
     const now = (await readAt(box, path))?.mtimeMs ?? 0;
 
     if (now !== expect) {
-      throw new Error(`${path} changed since it was opened; reopen it and redo the edit`);
+      throw new Error(serverText("fileChanged", { path }));
     }
   }
 
@@ -1821,16 +1899,25 @@ async function writeWithBackup(
   // A project that has never had settings has no `.claude/` yet; every other target dir exists.
   await mkdir(dirname(path), { recursive: true });
   const backup = `${path}.bak`;
-  await copyFile(path, backup).catch((error: unknown) => {
+  // Settings can hold API keys: a file its owner made private stays private, backup included.
+  let mode: number | undefined;
+
+  try {
+    mode = (await stat(path)).mode & 0o777;
+    // A read-only backup from an earlier save would refuse the copy.
+    await rm(backup, { force: true });
+    await copyFile(path, backup);
+    await chmod(backup, mode);
+  } catch (error) {
     if (!isEnoent(error)) {
       throw error;
     }
-  });
+  }
+
   // Two writes to one path race otherwise: both would use this name, the loser's rename finds it
   // gone, and its backup copy can land after the winner's rename and overwrite the pre-edit copy.
-  const tmp = `${path}.tmp-${randomUUID()}`;
-  await writeFile(tmp, text.endsWith("\n") ? text : `${text}\n`, "utf8");
-  await rename(tmp, path);
+  const target = await linkTarget(path, undefined, resolveClaudeHome(box.configDir ?? ""));
+  await replaceFile(target, text.endsWith("\n") ? text : `${text}\n`, mode);
 
   return { path, backup, mtime: (await stat(path)).mtimeMs };
 }
@@ -1993,7 +2080,7 @@ export interface RouteCtx {
   knownCwd: typeof knownCwd;
   listAllTranscripts: typeof listAllTranscripts;
   /** dsh's sessions from the kept index (`cachedSessionList`). */
-  sessionList: () => ReturnType<SessionPersistence["list"]>;
+  sessionList: () => ReturnType<typeof cachedSessionList>;
   liveCount: SessionRouteOptions["liveCount"];
   liveTasks: SessionRouteOptions["liveTasks"];
   taskTokens: SessionRouteOptions["taskTokens"];
@@ -2010,7 +2097,11 @@ export interface RouteCtx {
   modelsUpdated: SessionRouteOptions["modelsUpdated"];
   setCustomModels: SessionRouteOptions["setCustomModels"];
   mtimeOf: typeof mtimeOf;
-  notOnBox: (url: URL, what: string, cwd?: string | null) => string | undefined;
+  notOnBox: (
+    url: URL,
+    what: "plugin changes" | "MCP server changes",
+    cwd?: string | null,
+  ) => string | undefined;
   onLoginStatus: SessionRouteOptions["onLoginStatus"];
   openTranscript: typeof openTranscript;
   openTranscriptOnce: typeof openTranscriptOnce;
@@ -2056,6 +2147,8 @@ export interface RouteCtx {
   checkTrust: SessionRouteOptions["checkTrust"];
   mountIds: SessionRouteOptions["mountIds"];
   claudeSession: SessionRouteOptions["claudeSession"];
+  providerOf: SessionRouteOptions["providerOf"];
+  isolated: SessionRouteOptions["isolated"];
   sideQuestions: SessionRouteOptions["sideQuestions"];
   skillDoctor: SessionRouteOptions["skillDoctor"];
   sshBoxesPath: SessionRouteOptions["sshBoxesPath"];
@@ -2087,6 +2180,10 @@ export interface RouteCtx {
   validMemoryName: typeof validMemoryName;
   withoutSubagents: typeof withoutSubagents;
   workspaceAt: (cwd: string | null) => RemoteWorkspace | undefined;
+  farFolderAt: (
+    url: URL,
+    cwd: string | null,
+  ) => Pick<RemoteWorkspace, "host" | "remoteCwd"> | undefined;
   workspaceDiff: SessionRouteOptions["workspaceDiff"];
   workspaceRegistry: () => WorkspaceRegistry | undefined;
   writeWithBackup: typeof writeWithBackup;
@@ -2462,11 +2559,11 @@ export async function openTranscriptOnce(
   const folded = await firstTranscript(dirs, reseedFrom ?? id);
 
   if (folded === undefined) {
-    throw new Error("transcript not found");
+    throw new Error(serverText("transcriptNotFound"));
   }
 
   if (folded.turns.length === 0) {
-    throw new Error("transcript has no completed turn");
+    throw new Error(serverText("transcriptNoTurn"));
   }
 
   // The version this dsh writes decides both the header below and the shape of every tool result.
@@ -2572,9 +2669,18 @@ const claudeHomeOf = async (box: MountBox): Promise<string> =>
  * `projectDir` names for this PC, resolved against the box's `~/.claude` instead. The cwd is
  * already the remote path, since it is the directory the session runs in. Auto-memory sits under
  * the same kind of directory but is keyed by repository, not by cwd; see `memoryDirAt`.
+ * With `ids`, the directory that really holds one of those transcripts on an SSH box: a chat keeps
+ * its file where it began, also after a folder rule moved it (`transcriptDirName`).
  */
-const projectDirAt = async (box: MountBox, cwd: string): Promise<string> =>
-  join(await claudeHomeOf(box), "projects", projectDirName(cwd));
+const projectDirAt = async (
+  box: MountBox,
+  cwd: string,
+  ids: ReadonlyArray<string> = [],
+): Promise<string> => {
+  const projects = join(await claudeHomeOf(box), "projects");
+
+  return join(projects, await transcriptDirName(box, projects, projectDirName(cwd), ids));
+};
 
 /** What the event stream needs from the adapter; see `SessionRouteOptions.events`. */
 export interface EventsDeps {
@@ -2716,6 +2822,10 @@ export interface SessionRouteOptions {
   mountIds?: () => Array<string>;
   /** Whether a session runs on one of this plugin's Claude mounts. */
   claudeSession?: (sessionId: string) => boolean;
+  /** The mount a session runs on; undefined for one that runs on none of the plugin's. */
+  providerOf?: (sessionId: string) => string | undefined;
+  /** Whether the session's Claude runs without the person's settings, and so keeps no checkpoints. */
+  isolated?: (sessionId: string) => Promise<boolean>;
   /** The CLI's working-tree diff for a session with a live process. */
   workspaceDiff?: (sessionId: string) => Promise<WorkspaceDiffReply>;
   /** Permission rules and hooks for a session with a live process. */
@@ -2880,7 +2990,9 @@ export interface SessionRouteOptions {
 }
 
 /** The transcript of a dsh session, read from the box it runs on: under its Claude id (sessions the
- *  adapter started) or its own id (sessions restored from a transcript), whichever exists. */
+ *  adapter started) or its own id (sessions restored from a transcript), whichever exists. Without
+ *  what its subagents said (`readTranscript` adds that): the Rewind and Tasks tabs do not show it,
+ *  and 26 of them took up to 5 s to read. */
 async function sessionTranscript(
   box: MountBox,
   dir: string,
@@ -2888,7 +3000,7 @@ async function sessionTranscript(
   claudeIdOf: (id: string) => string,
 ): Promise<FoldedTranscript | undefined> {
   for (const id of [claudeIdOf(sessionId), sessionId]) {
-    const folded = await readTranscript(box, join(dir, `${id}.jsonl`));
+    const folded = await foldTranscriptAt(box, join(dir, `${id}.jsonl`));
 
     if (folded !== undefined) {
       return folded;
@@ -2972,6 +3084,8 @@ export function registerSessionRoutes(
     checkTrust,
     mountIds,
     claudeSession,
+    providerOf,
+    isolated,
     workspaceDiff,
     permissionReadout,
     hookRuns,
@@ -3186,6 +3300,10 @@ export function registerSessionRoutes(
    *  chain so it cannot land after a reconcile and put a dropped row back in memory. */
   let rwChain: Promise<unknown> = Promise.resolve();
 
+  /** One read-and-write of the SSH box list at a time: two tabs saving together would otherwise each
+   *  start from the same list, and the second would drop what the first added. */
+  const sshBoxesQueue = serialQueue();
+
   const withRwFile = <T>(fn: () => Promise<T>): Promise<T> => {
     const p = rwChain.then(fn, fn);
     rwChain = p.catch(() => {});
@@ -3193,9 +3311,13 @@ export function registerSessionRoutes(
     return p;
   };
 
+  /** Settled once the list above holds what is on disk. Until then a remote workspace reads as a
+   *  local folder, and a save for its box would land in the placeholder here. Never rejects. */
+  let workspacesRead: Promise<void> = Promise.resolve();
+
   if (remoteWorkspacesPath !== undefined) {
     const seedPath = remoteWorkspacesPath;
-    void withRwFile(async () => {
+    workspacesRead = withRwFile(async () => {
       // The adapter's redirect map is fed from here and nowhere else, in the chain's order: a
       // second read of its own could land after a reconcile and put a dropped row back.
       remoteWorkspaces = await readRemoteWorkspaces(seedPath);
@@ -3277,6 +3399,19 @@ export function registerSessionRoutes(
     await writeFile(join(importedDir, `${id}.jsonl`), read.text, "utf8");
   };
 
+  /** The folder on a box that `cwd` stands for, so project files may be written there: a remote
+   *  workspace's, or the one a folder rule of the request's box names. Undefined on this PC, and
+   *  for a folder the box was told nothing about. */
+  const farFolderAt = (
+    url: URL,
+    cwd: string | null,
+  ): Pick<RemoteWorkspace, "host" | "remoteCwd"> | undefined => {
+    const host = boxOf(url).sshHost;
+    const there = host && cwd !== null ? mappedFolder(host, cwd) : undefined;
+
+    return workspaceAt(cwd) ?? (host && there ? { host, remoteCwd: there } : undefined);
+  };
+
   /** Decide which box and path a cwd-scoped read runs against: a remote workspace's real remote
    *  path, else the request's own mount. A string cwd answers a string one: a workspace is only
    *  ever found for a non-null cwd, and its remote cwd is a string. */
@@ -3288,7 +3423,10 @@ export function registerSessionRoutes(
     if (ws === undefined) {
       const box = boxOf(url);
 
-      return { box, cwd: cwd === null ? null : await farCwd(box, cwd) };
+      return {
+        box,
+        cwd: cwd === null ? null : await farCwd(box, farFolderAt(url, cwd)?.remoteCwd ?? cwd),
+      };
     }
 
     const box = instanceForHost?.(ws.host) ?? { configDir, command: commandOf(), sshHost: ws.host };
@@ -3308,9 +3446,17 @@ export function registerSessionRoutes(
    * Where that box keeps the user-scope settings file. A mount's `configDir` is resolved against
    * this PC's home, so a remote box's path has to come from its own `$HOME` (asked once per host);
    * the project and local scopes hang off the session's cwd, which is already the remote path.
+   * An extra account on this computer has a config dir, and so a user file, of its own.
    */
-  const userSettingsPathOf = async (box: MountBox): Promise<string | undefined> =>
-    box.sshHost ? `${await claudeHomeOf(box)}/settings.json` : settingsPath;
+  const userSettingsPathOf = async (box: MountBox): Promise<string | undefined> => {
+    if (box.sshHost) {
+      return `${await claudeHomeOf(box)}/settings.json`;
+    }
+
+    return settingsPath && box.configDir !== configDir
+      ? join(box.configDir, "settings.json")
+      : settingsPath;
+  };
 
   /**
    * Where that box's CLI keeps a workspace's auto-memory. Not the transcript directory: memory is
@@ -3451,17 +3597,20 @@ export function registerSessionRoutes(
       }, HEAL_SWEEP_DELAY_MS).unref?.();
     }
 
-    // A session dsh makes or loads may own a transcript the kept session list does not know. It
-    // is dropped again a moment later in case dsh announces the session before its log is on disk.
-    // One later drop covers a burst: each new session pushes it back, so 20 subagents spawned at
-    // once drop the list once more after the last, not 20 more times.
-    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    // A session dsh makes or loads may own a transcript the kept session list does not know. This
+    // runs inside dsh's own announcement, where a throw would veto the session.
+    ctx.on?.("session/created", (session) => {
+      const header = isRec(session) && isRec(session.header) ? session.header : {};
 
-    ctx.on?.("session/created", () => {
-      forgetSessionList(sessionPersistence);
-      clearTimeout(graceTimer);
-      graceTimer = setTimeout(() => forgetSessionList(sessionPersistence), SESSION_LOG_GRACE_MS);
-      graceTimer.unref?.();
+      if (typeof header.id === "string" && typeof header.cwd === "string") {
+        addToSessionList(sessionPersistence, {
+          id: header.id,
+          cwd: header.cwd,
+          origin: stringOf(header.origin),
+        });
+      } else {
+        forgetSessionList(sessionPersistence);
+      }
     });
 
     // Once per process, read every transcript list and dsh's sessions ahead of the first Sessions
@@ -3491,7 +3640,7 @@ export function registerSessionRoutes(
       const cwd = await sessionCwd(session, sessionPersistence);
 
       if (pluginScopeNeedsCwd(scope) && cwd === null) {
-        return { error: `${scope} scope needs a session open in a directory` };
+        return { error: scopeNeedsDirText(scope) };
       }
 
       return { scope, cwd: cwd ?? undefined };
@@ -3506,9 +3655,9 @@ export function registerSessionRoutes(
     // The cwd matters as much as the named provider: a remote workspace's directory is on its box
     // whichever model the session runs, so a local mount would happily run the verb here, against a
     // placeholder dir, and report success for a box that never changed.
-    const notOnBox = (url: URL, what: string, cwd: string | null = null): string | undefined =>
+    const notOnBox: RouteCtx["notOnBox"] = (url, what, cwd = null) =>
       (workspaceAt(cwd)?.host ?? boxOf(url).sshHost)
-        ? `${what} do not reach an SSH box yet`
+        ? serverText(what === "plugin changes" ? "pluginsNotOnBox" : "mcpNotOnBox")
         : undefined;
 
     // A reload the live process refused counts as not applied: the file is written, the next
@@ -3633,6 +3782,8 @@ export function registerSessionRoutes(
       checkTrust,
       mountIds,
       claudeSession,
+      providerOf,
+      isolated,
       sideQuestions,
       skillDoctor,
       spawnMode,
@@ -3661,6 +3812,7 @@ export function registerSessionRoutes(
       validMemoryName,
       withoutSubagents,
       workspaceAt,
+      farFolderAt,
       workspaceDiff,
       workspaceRegistry,
       writeWithBackup,
@@ -3677,6 +3829,30 @@ export function registerSessionRoutes(
       acceptProgramRoutes({ ROUTE_PREFIX, json, readBody, acceptProgram }),
       memoryRoutes({ ROUTE_PREFIX, json }),
       trustRoutes({ ROUTE_PREFIX, json, readBody, trustFolder, checkTrust }),
+      boxFoldersRoutes({
+        ROUTE_PREFIX,
+        json,
+        run,
+        readBody,
+        sshBoxes: async () => (sshBoxesPath ? readSshBoxes(sshBoxesPath) : []),
+        updateBoxes: async (change) => {
+          if (!sshBoxesPath) {
+            return;
+          }
+
+          await sshBoxesQueue(async () => {
+            const next = change(await readSshBoxes(sshBoxesPath));
+
+            if (next === undefined) {
+              return;
+            }
+
+            await writeJson(sshBoxesPath, next, { pretty: true });
+            await onSshBoxes?.(next);
+            events?.hub.publish({ kind: "boxes", session: null, data: {} });
+          });
+        },
+      }),
       secondOpinionRoutes(routeCtx),
       subagentLimitsRoutes({
         ROUTE_PREFIX,
@@ -3750,6 +3926,8 @@ export function registerSessionRoutes(
         handler: async (req: IncomingMessage, res: ServerResponse) => {
           const url = new URL(req.url ?? "/", "http://dsh");
 
+          await workspacesRead;
+
           try {
             for (const route of beforeBoxes) {
               if ((await route(req, res, url)) !== UNHANDLED) {
@@ -3773,7 +3951,11 @@ export function registerSessionRoutes(
                 // and the default mode left it readable by every account on the machine, which
                 // is a login to the other box for any of them. `mode` applies on create only, so
                 // `chmod` follows for a file an older build already wrote as 0664.
-                await writeJson(boxesPath, v.boxes, { pretty: true, mode: 0o600 });
+                await writeJson(boxesPath, v.boxes, {
+                  pretty: true,
+                  mode: 0o600,
+                  fits: (stored) => validateBoxes(stored).error === undefined,
+                });
                 // Logged, not swallowed: if the chmod fails the token stays readable, and a
                 // hardening step that quietly does nothing is worse than one that says so.
                 await chmod(boxesPath, 0o600).catch((error: unknown) =>
@@ -3818,8 +4000,17 @@ export function registerSessionRoutes(
                   });
                 }
 
-                const before = await readSshBoxes(sshBoxesPath);
-                await writeJson(sshBoxesPath, v.boxes, { pretty: true });
+                const { before, listed } = await sshBoxesQueue(async () => {
+                  const was = await readSshBoxes(sshBoxesPath);
+                  const now = keepingFolders(v.boxes, was);
+                  await writeJson(sshBoxesPath, now, {
+                    pretty: true,
+                    fits: (stored) => validateSshBoxes(stored).error === undefined,
+                  });
+
+                  return { before: was, listed: now };
+                });
+
                 // A box takes its remote workspaces with it: their sessions ran over that box's
                 // ssh, and the sidebar rows would otherwise outlive the box they were pinned to.
                 // Same removal the card's own Remove does, one per row, so dsh's store tells every
@@ -3904,7 +4095,8 @@ export function registerSessionRoutes(
                 let live = true;
 
                 try {
-                  await onSshBoxes?.(v.boxes);
+                  // The file, not `listed`: a folder rule may have been saved since.
+                  await sshBoxesQueue(async () => onSshBoxes?.(await readSshBoxes(sshBoxesPath)));
                 } catch (error) {
                   live = false;
                   log("warn", `ssh-boxes reconcile: ${errorText(error)}`);
@@ -3912,7 +4104,7 @@ export function registerSessionRoutes(
 
                 events?.hub.publish({ kind: "boxes", session: null, data: {} });
 
-                return json(res, 200, { boxes: v.boxes, live });
+                return json(res, 200, { boxes: listed, live });
               }
             }
 
@@ -3967,14 +4159,18 @@ export function registerSessionRoutes(
 
               if (authKey) {
                 // `up` with a key finishes on its own: answer the state it reached.
-                const up = `sudo -n tailscale up${flags} --auth-key ${shq(authKey)} --timeout 30s 2>&1 || tailscale up${flags} --auth-key ${shq(authKey)} --timeout 30s 2>&1`;
+                const up = joinWithKeyScript(loginServer);
+                const input = `${authKey}\n`;
 
                 const r = boxHost
-                  ? await run("ssh", sshArgs(boxHost, up), undefined, undefined, 45_000)
-                  : await run("sh", ["-c", up], undefined, undefined, 45_000);
+                  ? await run("ssh", sshArgs(boxHost, up), undefined, undefined, 45_000, input)
+                  : await run("sh", ["-c", up], undefined, undefined, 45_000, input);
 
                 if (r.error) {
-                  return json(res, 200, { error: r.error.split(/\r?\n/).at(-1) });
+                  // `2>&1` puts Tailscale's own reason on stdout.
+                  return json(res, 200, {
+                    error: (r.out.trim() || r.error).split(/\r?\n/).at(-1),
+                  });
                 }
 
                 return json(res, 200, { joined: true });
@@ -4006,14 +4202,11 @@ export function registerSessionRoutes(
                 child.stderr?.on("data", look);
                 child.on("close", () =>
                   resolve({
-                    error: text.trim().split(/\r?\n/).at(-1) ?? "tailscale login ended",
+                    error: text.trim().split(/\r?\n/).at(-1) || serverText("tailscaleEnded"),
                   }),
                 );
                 child.on("error", (e) => resolve({ error: e.message }));
-                setTimeout(
-                  () => resolve({ error: "no approval link within 15 s" }),
-                  15_000,
-                ).unref();
+                setTimeout(() => resolve({ error: serverText("tailscaleNoLink") }), 15_000).unref();
               });
 
               if (typeof link === "string") {
@@ -4021,7 +4214,9 @@ export function registerSessionRoutes(
               }
 
               return json(res, 200, {
-                error: `${link.error}. Run \`sudo tailscale login\` in a terminal${boxHost ? ` on ${boxHost}` : ""}.`,
+                error: boxHost
+                  ? serverText("tailscaleRunOn", { error: link.error, host: boxHost })
+                  : serverText("tailscaleRun", { error: link.error }),
               });
             }
 
@@ -4097,7 +4292,7 @@ export function registerSessionRoutes(
                 dirsHost !== "" &&
                 !(await readSshBoxes(sshBoxesPath)).some((b) => b.host === dirsHost)
               ) {
-                return json(res, 400, { error: `unknown box ${dirsHost}` });
+                return json(res, 400, { error: serverText("boxGone") });
               }
 
               const box: FsBox = { sshHost: dirsHost };
@@ -4130,7 +4325,10 @@ export function registerSessionRoutes(
 
                 if (level === null) {
                   return json(res, 404, {
-                    error: `${dir || "~"}: no such directory${dirsHost ? ` on ${dirsHost}` : ""}`,
+                    error: serverText(dirsHost ? "noFolderOn" : "noFolder", {
+                      dir: dir || "~",
+                      host: dirsHost,
+                    }),
                   });
                 }
 
@@ -4172,7 +4370,7 @@ export function registerSessionRoutes(
                     .some((ch) => ch === "/" || (backslash && ch === "\\") || ch < " ");
 
                 if (!segment) {
-                  return json(res, 400, { error: `"${name}" is not a folder name` });
+                  return json(res, 400, { error: serverText("folderName", { name }) });
                 }
 
                 const dir = child(parent, name);
@@ -4204,7 +4402,7 @@ export function registerSessionRoutes(
 
                 if (!reg) {
                   return json(res, 501, {
-                    error: "workspaceRegistry is not available on this host",
+                    error: serverText("workspacesUnavailable"),
                   });
                 }
 
@@ -4219,12 +4417,16 @@ export function registerSessionRoutes(
                 const base = join(dirname(remoteWorkspacesPath), "remote-workspaces");
                 const dir = join(base, `${slugForDir(boxHost)}__${slugForDir(remoteCwd)}`);
                 await mkdir(dir, { recursive: true });
-                let ws: { id: WorkspaceId; path: string };
+                // Sessions carry this folder as their cwd in the form dsh keeps it: links resolved.
+                const path = await realpath(dir);
+                let ws: { id: WorkspaceId };
 
                 try {
-                  ws = await reg.create(dir, `${name} · ${boxHost}`);
+                  ws = await reg.create(path, `${name} · ${boxHost}`);
                 } catch (error) {
-                  return json(res, 500, { error: `create workspace: ${errorText(error)}` });
+                  return json(res, 500, {
+                    error: serverText("workspaceNotCreated", { error: errorText(error) }),
+                  });
                 }
 
                 const rwPath = remoteWorkspacesPath;
@@ -4233,13 +4435,13 @@ export function registerSessionRoutes(
                   name,
                   host: boxHost,
                   remoteCwd,
-                  path: ws.path,
+                  path,
                   workspaceId: ws.id,
                 };
 
                 await withRwFile(async () => {
                   const existing = await readRemoteWorkspaces(rwPath);
-                  const next = [...existing.filter((w) => w.path !== ws.path), entry];
+                  const next = [...existing.filter((w) => w.path !== path), entry];
                   await writeJson(rwPath, next, { pretty: true });
                   // Only after the file took it: a failed write must not leave the routes
                   // reading a workspace list that nothing on disk agrees with.
@@ -4273,7 +4475,7 @@ export function registerSessionRoutes(
 
                 if (out.stuck) {
                   return json(res, 502, {
-                    error: `dsh refused to delete ${out.stuck}, so it is still in the sidebar. Try again.`,
+                    error: serverText("workspaceStuck", { name: out.stuck }),
                     workspaces: out.workspaces,
                   });
                 }
@@ -4328,7 +4530,7 @@ export function registerSessionRoutes(
               const loginBoxes = await readSshBoxes(sshBoxesPath);
 
               if (loginHost !== THIS_BOX && !loginBoxes.some((b) => b.host === loginHost)) {
-                return json(res, 400, { error: "unknown box" });
+                return json(res, 400, { error: serverText("boxGone") });
               }
 
               // The box runs its own claude by the configured name; this box's resolved absolute
@@ -4355,7 +4557,7 @@ export function registerSessionRoutes(
               const loginBoxes = await readSshBoxes(sshBoxesPath);
 
               if (loginHost !== THIS_BOX && !loginBoxes.some((b) => b.host === loginHost)) {
-                return json(res, 400, { error: "unknown box" });
+                return json(res, 400, { error: serverText("boxGone") });
               }
 
               const submit = await submitSshLoginCode(
@@ -4378,7 +4580,7 @@ export function registerSessionRoutes(
               const loginBoxes = await readSshBoxes(sshBoxesPath);
 
               if (loginHost !== THIS_BOX && !loginBoxes.some((b) => b.host === loginHost)) {
-                return json(res, 400, { error: "unknown box" });
+                return json(res, 400, { error: serverText("boxGone") });
               }
 
               const poll = await pollSshLogin(loginHost, verifyLogin(loginHost));
@@ -4401,7 +4603,7 @@ export function registerSessionRoutes(
               const logoutBoxes = await readSshBoxes(sshBoxesPath);
 
               if (logoutHost !== THIS_BOX && !logoutBoxes.some((b) => b.host === logoutHost)) {
-                return json(res, 400, { error: "unknown box" });
+                return json(res, 400, { error: serverText("boxGone") });
               }
 
               deleteSshToken(dirname(sshBoxesPath), logoutHost);
@@ -4459,7 +4661,7 @@ export function registerSessionRoutes(
                       host: b.host,
                       provider,
                       ok: false,
-                      error: r?.error ?? "no reply",
+                      error: r?.error ?? serverText("boxSessionsUnread"),
                     };
                   }
 
@@ -4536,7 +4738,7 @@ export function registerSessionRoutes(
               const box = (await readBoxes(boxesPath)).find((b) => b.url === target);
 
               if (!box) {
-                return json(res, 400, { error: "unknown box" });
+                return json(res, 400, { error: serverText("boxGone") });
               }
 
               const p = await probeBox(box, fetch, `ssh-boxes/login/${loginProxy[1]}`, {
@@ -4558,7 +4760,7 @@ export function registerSessionRoutes(
               const box = boxes.find((b) => b.url === urlParam);
 
               if (!box) {
-                return json(res, 404, { error: "unknown box" });
+                return json(res, 404, { error: serverText("boxGone") });
               }
 
               if (req.method === "GET") {
@@ -4606,7 +4808,7 @@ export function registerSessionRoutes(
           } catch (error) {
             log("warn", `session route failed: ${errorText(error)}`);
 
-            return json(res, 500, { error: errorText(error) });
+            return json(res, 500, { error: failureShown(errorText(error), hostname()) });
           }
         },
       });
@@ -4720,7 +4922,7 @@ export async function sessionCwd(
 
 /** One `list()` of dsh's sessions as it answered, with the cwds they are in and each one's cwd. */
 interface SessionIndex {
-  entries: Awaited<ReturnType<SessionPersistence["list"]>>;
+  entries: ReadonlyArray<StoredHeader | { header: StoredHeader }>;
   cwds: Set<string>;
   byId: Map<string, string>;
   /** When the `list()` behind it was asked for. */
@@ -4751,8 +4953,8 @@ const sessionBuilds = new WeakMap<
  * dsh's sessions, kept between requests. `list()` reads every session header, 90 ms for about 3,000
  * sessions on the owner's box (2026-12-03), and the settings, files, tasks, status, session-list,
  * history and recall routes each need it. The index is built again when `has` says it lacks what
- * the caller asks about, once it is `SESSION_INDEX_MS` old, and after `forgetSessionList` (dsh's
- * `session/created`, and the plugin's own write of a session log). dsh has no way to delete a
+ * the caller asks about, once it is `SESSION_INDEX_MS` old, and after `forgetSessionList` (the
+ * plugin's own write of a session log); dsh's `session/created` adds to it (`addToSessionList`). dsh has no way to delete a
  * session, only to archive it, so a session gone since (a log removed by hand) counts for at most
  * `SESSION_INDEX_MS`; `knownCwd` guards where a browser may write settings. A `list()` that rejects
  * is not kept, and the rejection reaches the caller.
@@ -4838,6 +5040,27 @@ export async function cachedSessionList(
   sessions: SessionPersistence,
 ): Promise<SessionIndex["entries"]> {
   return (await sessionIndex(sessions, () => true)).entries;
+}
+
+/** Puts a session dsh just announced into the kept index. Dropping the index instead made the next
+ *  lookup read every stored session: about 0.7 s of dsh's main thread for 4,800 sessions, after
+ *  every burst of subagents (2026-12-22). A `list()` in flight may lack the session, so its answer
+ *  is not kept. */
+export function addToSessionList(
+  sessions: SessionPersistence,
+  header: StoredHeader & { cwd: string },
+): void {
+  const kept = sessionIndexes.get(sessions);
+
+  if (sessionBuilds.has(sessions)) {
+    sessionForgets.set(sessions, (sessionForgets.get(sessions) ?? 0) + 1);
+  }
+
+  if (kept !== undefined && !kept.byId.has(header.id)) {
+    kept.entries = [...kept.entries, header];
+    kept.cwds.add(header.cwd);
+    kept.byId.set(header.id, header.cwd);
+  }
 }
 
 /** Drops the kept index, so the next lookup reads dsh's sessions again: a session was made. */

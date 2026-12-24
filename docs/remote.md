@@ -24,11 +24,11 @@ A mount written by hand in the profile's `cordis.patch.yml` still loads, and Box
 
 Move a hand-written mount into Settings before you update the plugin from dsh's Plugins page. Update removes the old version first, then reloads the profile. The hand-written row still names `dsh-oh-my-claude`, which is not installed at that moment, so dsh reports "Could not remove" with the old version's number, stops there, and leaves the plugin uninstalled. This was seen on dsh 0.2.2-rc.5. An account added from Settings has no row in the patch, and the same update goes through. If an update already failed this way, install `dsh-oh-my-claude` again from Add plugin and choose Enable now. The hand-written mount, its login and its sessions come back with it.
 
-Each box tints its Claude model names in its own colour: a shade of the accent until you pick one from the swatch beside its name in Boxes or under Settings → Customize → Box colours.
+Each box tints its Claude model names in its own colour: a shade of the accent until you pick one from the swatch beside its name in Boxes or under Settings → Oh My Claude → Claude look → Customize → Box colours.
 
 An account and an SSH box share one list of names: both mount as `claude-code-<name>`, so Work can be one or the other.
 
-Same box, several clients (laptop, phone, another PC on the LAN): run `dsh web` where Claude Code is logged in and open that URL from anywhere.
+Same box, several clients (laptop, phone, another PC on the LAN): run `dsh web --host <that box's LAN address>` where Claude Code is logged in and open the URL it prints on the other devices. Without `--host`, dsh answers only on the box itself.
 
 ## Several boxes
 
@@ -42,7 +42,7 @@ Every row in Boxes offers Log in and Log out for that box; [Login](how-it-works.
 
 dsh separates *what runs a process* from *who asks*: `ctx.subprocess` is a seam, and a community provider can mount a remote one. With `spawn: dsh` this plugin starts `claude` through that seam instead of node's `spawn`, so a workspace that such a provider routes to another machine runs Claude Code there, with that machine's login and transcripts, and no ssh code in this plugin.
 
-Caveats: the seam's environment is dsh's scrubbed one (credentials come from the remote login); the MCP bridge URL points at this dsh's port, which a remote process cannot reach unless forwarded, so `dshTools` is best off for such workspaces; the session browser and settings editor stay local. The seam contract is covered by `src/adapter.test.ts`; a live remote run needs such a provider mounted.
+Caveats: the seam's environment is dsh's scrubbed one (credentials come from the remote login); the MCP bridge URL points at this dsh's port, which a remote process cannot reach unless forwarded, so `dshTools` is best off for such workspaces; the session browser and settings editor stay local. The seam contract is covered by `src/adapter.test.ts`; a live remote run needs such a provider mounted. From a Windows dsh, a system prompt over 16 KB is handed over as a file on this computer ([Configuration](configuration.md)), which the far CLI cannot read: it stops with "Append system prompt file not found", or "System prompt file not found" under `systemPrompt: dsh`.
 
 ## A box over SSH
 
@@ -50,7 +50,7 @@ When there is no dsh on the far box and no remote subprocess provider, `sshHost`
 
 ### Adding a box
 
-The Boxes tab does this for you: give a box a name and `user@host` (or an `~/.ssh/config` alias) and the plugin mounts a `claude-code-<name>` instance from its own `ssh-boxes.json`, at boot and on each change, so no config edit and no restart is needed. When a box does not answer, the row says which of four things it is (name not found, unreachable, host key, key refused) and what to do about each, plus "no claude" for a box that answers but has nothing to run.
+The Boxes tab does this for you: give a box a name and `user@host` (or an `~/.ssh/config` alias) and the plugin mounts a `claude-code-<name>` instance from its own `ssh-boxes.json`, at boot and on each change, so no config edit and no restart is needed. When a box does not answer, the row says which of six things it is (name not found, unreachable, host key, key refused, tailnet policy, shell error) and what to do about each, plus "no claude" for a box that answers but has nothing to run.
 
 A box on a tailnet or behind WireGuard is the same box: `sshHost` takes the MagicDNS name, the Tailscale IP or the WireGuard address as it is, and the Boxes tab has Tailscale and WireGuard as box kinds. Tailscale shows whether this PC is on a tailnet and joins it from a Connect button. With Tailscale's own service the approval link opens in your browser; with a self-hosted Headscale you type its URL as the login server and, if you made one with `headscale preauthkeys create`, a pre-auth key, and it joins with no browser at all (the same `tailscale up --login-server … --authkey …` Headscale documents). Peers are then a pick. WireGuard lists the peers of any tunnel that is up, with its last handshake, and the tunnel address is the host.
 
@@ -79,6 +79,16 @@ Removing a box removes the workspaces pinned to it, and its row says how many be
 dsh's Files panel lists the stand-in folder, which is empty by design. The session's files are on the box.
 
 A file or image attached to a message in a session that runs on a box is copied there first, over the same ssh, into `~/.local/state/dsh-oh-my-claude/attachments/` on the box. dsh saves an attachment on this PC and writes that path into the `[File …]` handle Claude reads; the plugin swaps in the path on the box, and does the same for the saved copy an image's note names. A file that cannot be copied keeps its original handle, and Claude reports the path as unreadable; an image that cannot be copied still reaches Claude inline, with no saved-copy path to read it from again. The copy on the box takes its name only once it holds every byte, so a transfer cut short leaves nothing behind under that name. Copies on the box are never cleaned up by the plugin.
+
+### Shared folders
+
+A folder that this PC and a box both open, such as a NAS share or an sshfs mount, often has a different path on each. A session in it that runs on the box looks for this PC's path there, does not find it, and starts in the box's home. **Shared folders** on the box's row in Boxes names the pair once: `/mnt/nas/code` here is `/srv/code` there. A session in that folder, or in any folder under it, then starts in the same folder on the box, and the panel's memory, instructions, skills and project settings are read and saved there. The folder-trust check looks at the folder on the box too.
+
+The list offers folders it finds mounted on both machines, or served by one to the other. It reads `mount`, so when dsh runs on Windows it does not know that computer's mapped drives, and it misses a server the two machines call by different names; type the two paths in those cases. A folder that does not exist on its machine is refused. The deepest rule wins when one folder is inside another.
+
+Both folders are saved under their real paths, which is how dsh names a workspace and Claude Code files a chat: a link becomes its target, and a Windows drive letter such as `Z:` becomes the share's network name.
+
+Rules are saved with the box in `ssh-boxes.json`. A new rule applies to the next Claude started there: one already running stays in its folder until it ends, then its chat goes on in the new one with its history.
 
 ### What runs where
 
