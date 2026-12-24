@@ -8,22 +8,187 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ### Added
 
-- `titleModel: ""` titles a session with the model it runs on. The request goes to a one-shot on that model instead of the live process's `generate_session_title`, which always answers with the CLI's own small model; Claude Code's own session list is then not renamed to dsh's title. The default, `haiku`, works as before.
+- `titleModel: ""` titles a session with the model it runs on. The request goes to a one-shot on that model instead of the live process's `generate_session_title`, which always answers with the CLI's own small model; Claude Code's own session list is then not renamed to dsh's title. The default, `haiku`, works as before. Thanks to @soffits (#428)
+- `/compact` takes instructions in a Claude session, such as `/compact keep the file paths`. Picking it from the slash menu with Tab leaves the cursor after `/compact ` for them, and Enter with nothing typed compacts as before. Typed during a turn, a line with instructions waits in the queue; it used to go to Claude as ordinary text. On another provider's model instructions are refused, since dsh's compaction takes none, and bare `/compact` runs dsh's compaction there. Thanks to @magalz (#429)
+- Shared folders: a box can be told that a folder on this PC is another path there, such as a NAS share both have mounted. A session in it that runs on the box starts in that same folder instead of the box's home, and the panel reads and saves its project files there. Open it from the box's row in Settings → Boxes, which offers the shares it finds on both machines. Thanks to @magalz (#433)
 - `subagentCompactNow` (off by default): a subagent's own `compact` call compacts at its next step. The CLI is interrupted once it has the step's tool results, runs `/compact` with the kept text, and the same turn carries on from the summary.
 - After every compaction the model gets the open items of its task list back, word for word and once, on Claude and on other routes, in subagents too. Finished items are left out, and a list with nothing open adds nothing. Until now the list survived only as far as the summary happened to mention it.
 - A compaction summary of a Claude session names the skills loaded so far and says to load them again before continuing their work. A skill's text is summarized away with the other tool results, and the model carried on without its rules.
 
+### Changed
+
+- `redactSecrets` also masks variables named `*_PASS` or `*PASSPHRASE`, the password inside an address such as `DATABASE_URL`, the key of the plugin's own tool bridge, the login made in the panel and the logins of your SSH boxes.
+- The problem report and phone notices also mask GitLab, Google, Stripe, Hugging Face and Tailscale keys, Slack app tokens, JWTs and passwords inside addresses.
+- Green, amber and red words are dark enough to read in light mode, and red is light enough in dark mode. On white, amber read at 2.2:1 and green at 2.3:1; each is now at least 4.5:1.
+
 ### Fixed
 
-- A session running a model the installed Claude Code does not know yet no longer removes the update hint from that model and its newer siblings. The CLI lists the id it was given as "Custom model", and that row counted as part of its lineup; it is now marked like the others.
 - A model the installed Claude Code drops from its lineup, but the Models API still serves, stays in the picker. It used to leave the list, so a session on it was moved to a newer model of the same family: by this plugin when it was opened, and by other plugins that switch a session off an unlisted model.
 - A remembered or open session model is only respelled (the `[1m]` suffix, a date stamp). One with no listed spelling is no longer swapped for another model of its family.
 - A subagent's `compact` call could hang its turn for hours when a message was waiting for Claude, as after a dsh restart. The compaction started before Claude had taken in the last tool results, so those were refused, the waiting message ran first, and the tools it called were never answered. The compaction now starts once Claude has the results and the message, and a tool called while any compaction runs is run by the MCP bridge.
 - Plan mode knows dsh 0.3's tool names: `list_host` is allowed as a read, and the names dsh 0.3 no longer has (`cordis_inspect_list`, `cordis_inspect_query`, `list_session`, `list_workspace`) are off the read-only list. The document tools (`document_*`, formerly `office_*`) and `enter_worktree`/`exit_worktree` stay refused while planning.
 - The plugin no longer asks to run on dsh 0.4 prereleases: `engines.dsh` and the dsh peer ranges now end at `<0.4.0-0`. 1.8.1 declared `<0.4.0`, which semver with prereleases counts 0.4.0 prereleases into (#419).
+- A prompt sent while Claude was still in a turn, which Claude took into that turn, no longer waits for a second answer that never comes.
 - The log no longer warns once per session about an unhandled `command_lifecycle` event: Claude Code now sends it around slash commands, and there is nothing to show for it.
+- Claude follows a message that you or another agent sends while it waits for a dsh tool, such as a running job or a subagent. It got the message inside the tool's result, took it for tool output and often ignored it. Thanks to @John-UNOwen (#447)
+- A session running a model the installed Claude Code does not know yet no longer hides that model's newer siblings from the picker. The CLI lists the id it was given as "Custom model", and that row counted as part of its lineup. Thanks to @soffits (#446)
+- Refresh on the Boxes card works when no other box is saved. The row for this computer said to install Claude Code and press Refresh, but the button could not be pressed, and the picker kept saying "Claude Code not found".
+- A box-wide setting that could not be saved says so, with the reason, and no other switch moves. When dsh did not answer, the other switches on the page jumped to their defaults and nothing told you why.
+- The Oh My Claude panel can be used on a low screen, such as a laptop at 200 % zoom or a phone held sideways: its tabs stay on one row that scrolls, and the panel covers the text field while it is open. On a 640 by 360 screen two lines of a tab were left before.
+- A session waiting for a usage limit goes on within about ten minutes of the computer waking up when the reset passed during sleep, also when the usage cannot be read. It used to wait as much longer as the computer had slept.
+- The permission mode under the message box is always the one in force, also after two windows pick at the same moment and after `/permission` in a session with no Claude running. A window could go on showing Plan while Claude ran in a wider mode.
+- Picking Plan or Accept edits in one window while another window picks a wider mode no longer ends in Bypass, which neither had picked.
+- A session held to Plan or another stricter mode stays there when the file of permission modes is cut or has a typo. It used to fall back to what its access shield allows.
+- When Claude Code dies while dsh runs a command for it, the turn names that as the reason, not `no user message`, and your next message brings Claude what the command answered. It used to be lost, so a finished command could run twice.
+- A full disk no longer ends dsh, and every running turn with it, when the terminal mirror is on. A save that fails leaves no part-written file behind, and keeps the model list it could not replace.
+- Picking a stricter permission mode works on a full disk: Claude is held back at once, the menu says that the pick is not saved yet, and it is saved when there is room. It used to be refused, and Claude kept the wider mode.
+- After a restart of dsh, Claudes that are still working are found before the folders of ended ones are cleared, and messages wait for that. With hundreds of ended ones a working session could be found so late that it was told to go on as if it had been cut off, which started a second Claude on it.
+- dsh is quicker right after a restart with many long sessions: their transcripts are read one after the other, and only the lines about schedules are parsed. All of them at once took 17 seconds of processor time and 1.7 GB of memory for 37 sessions.
+- Sessions that wait for a usage limit still notice that it was lifted when Claude's login has run out meanwhile. The login lasts about eight hours and only a working Claude renews it; the plugin now has Claude renew it, without a prompt. Usage no longer asks you to log in when the login only has to be renewed.
+- A command that fails with "Permission denied" is no longer counted as a call Claude Code refused, with the advice to switch to Full access.
+- The first message after a pause in a long session goes out sooner: its transcript is read for the totals from the end, 4 MB at a time, up to the last one, not hundreds of megabytes at once. A 463 MB one took 1.4 GB of memory for a moment.
+- Branching a very long session no longer freezes every open session. Its transcript is copied a piece at a time: a 442 MB one held dsh for 8 seconds and took 3.7 GB of memory, and one over 512 MB was left out of the branch without a word.
+- Opening the Tasks or Rewind tab, or pressing Up, in a session with a very long transcript takes far less memory. Only the parts that are shown are kept, and large transcripts are read one after the other: three tabs on a 442 MB one took 1.8 GB.
+- The Tasks and Rewind tabs open sooner in a session that ran many subagents: what those said is no longer read there, only for Restore and the Markdown export, one file at a time. For 26 of them that took 240 MB of memory and up to 5 seconds.
+- Exporting a very long transcript no longer freezes every open session: the file is sent as it is read. A 442 MB one held dsh for 3 seconds and took 2 GB of memory, and one over 512 MB could not be exported.
+- The folder a finished Claude leaves in the plugin's state directory is removed after it ends, no longer only when dsh restarts. A busy day left about a thousand.
+- A prompt sent after Stop waits up to a minute for Claude to confirm the stop, no longer five seconds. On a loaded computer the new turn could show the stopped answer again and end as failed.
+- The session you have open gives its notice and the mark in the tab title too while you are in another browser tab, for a finished turn and for an approval or question. Only the other sessions did. When a safety check moves the open session to another model for good, the model picker follows.
+- While Claude Code retries a failed request, the line in the chat says why, such as `529 overloaded`, and what the status page of Anthropic reports. Since a change in the CLI it said only `API error`.
+- Run on a code block adds the command under the prompt you are typing. It used to replace it.
+- Report a problem keeps your edits when you switch the hostname on or off. The lines you had taken out came back.
+- Picking a colour for a box or the accent saves once, when you are done. Every step of a drag was saved, and an earlier shade could be the one that stayed.
+- A model's context size can be typed as `200k` or `1M`, and a size that cannot be used no longer stays in the field as if it were saved.
+- Passing through a number field in Settings with the keyboard no longer saves its default over your number when the settings could not be read.
+- Changing the model and then the thinking level for new sessions in quick succession keeps both. A slow connection could bring the old model back.
+- When Claude Code was removed while dsh runs, the failed turn says that it is not installed and how to install it, not only `spawn claude ENOENT`.
+- The card that asks to accept a changed program starts fresh for the next program. It showed the last one's failure and output.
+- A setting that cannot be saved because the disk is full says that, and what to do, in the language of dsh. It read `ENOSPC: no space left on device, write`.
+- In Accounts, an error from a failed read goes away with the next good one, and the keyboard stays in place when the Add account form opens or closes.
+- `UltraThink` in mixed case is coloured like the other spellings, and the purple of `ultracode` follows a change between light and dark.
+- A second Claude account and an SSH box follow Settings like the first one does: prompt suggestions, the tool rows, terminal sync, `/ultracode`, the router's window sizes and what of dsh's context is sent. They used to read a file of their own that Settings never wrote.
+- With two approvals or questions open in one session, answering one no longer lets the idle timer end the Claude that still waits for the other, and a phone notice for the other still goes out.
+- Tune shows the thinking budget as Session default again once Claude was started anew. It kept showing the old pick, and choosing that again did nothing.
+- Saving in the Memory tab no longer removes what Claude wrote to the file after you opened it. The save is refused and says so, and each save keeps the version before it as a `.bak`.
+- A CLAUDE.md or SKILL.md larger than 64 KB can be saved from the panel, and an instructions file can be saved twice in a row without opening it again.
+- With `ownTranscripts` on, a setting or a login changed in `~/.claude` is no longer replaced by an older copy when dsh starts.
+- The Instructions tab lists rules in subfolders of `.claude/rules/`, and the Memory tab lists files whose names have spaces, accents or Chinese characters.
+- A model you add by hand is shown under its own name. `claude-opus-5` could read "Claude Opus 5.5".
+- A new skill's description may hold `#`, `:` and quotes. Claude read it only up to the `#`, or not at all.
+- When the computer is short of memory, sessions started together give up at the limit you set, not one limit after the other.
+- A message no longer fails with "keeper … did not answer" when the computer is so busy that starting Claude takes longer than eight seconds. It waits up to two minutes, and still fails at once when Claude's helper process ends before it is ready. Stop works during that wait, and the stopped prompt goes out with your next message.
+- A message that waited in the queue over a dsh restart comes back at once when Claude has already answered. It could take a minute.
+- A session whose Claude was still starting when dsh went down goes on after the restart. It used to stand still until somebody wrote in it.
+- When a turn fails after Claude has written something (a refusal, an overloaded server, a usage limit, a Claude process that died), that text stays in the chat with the error below it. It used to disappear and could only be read in Trajectory.
+- The Changes tab shows a file name with an accent, a quote, a tab or a backslash as it is on disk. `ñ.txt` used to read `"\303\261.txt"`, and the second opinion could not open a new file with such a name.
+- The second opinion shows what it found in a file whose name holds a space. Such a finding was dropped.
+- A message sent to a session whose Claude was stopped with a background command still running gets its answer. Claude first deals with the leftover command, and that used to end the turn with nothing but "Task stopped".
+- Stop right after sending now stops the message. Claude could still answer it, because Stop only reaches work that has begun. The message is taken back and goes out with the next one, also when Claude was busy with a leftover command or had already written something about it.
+- A prompt holding a Unicode line separator, common in text copied from a web page or a PDF, reaches Claude. It used to vanish without an error.
+- A dsh skill used in a session on an SSH box, or in a folder, where Claude does not have that skill reaches Claude with its instructions.
+- Questions from an MCP server show their choices, allow several where the server does, and send back the type the server asked for. A typed "yes" is no longer sent as no, and a plain confirmation is shown instead of being declined.
+- A tool call cut off by a lost connection is no longer drawn with half its arguments, and no longer delays the dsh calls after it.
+- Claude is told when an attached image, or an image in a dsh tool's result, could not be loaded. It used to be left out without a word.
+- A picture from a dsh tool that Claude calls while working on its own reaches Claude as a picture.
+- A prompt with a pasted image whose file name holds a quote comes back clean in prompt history and Rewind.
+- Rewind and prompt recall bring back only the `/skill` line you typed, without the skill's instructions sent along with it.
+- The diff of an edit that only deletes text stays after the edit is done.
+- Unsaved text in the Memory, Instructions and Skills editors is still there after the panel closes, until the page is reloaded. If the file changed in the meantime, the editor says so, and one button goes back to the file's text.
+- A box the server refuses to add leaves the form as you filled it in, next to the reason. The form used to be emptied.
+- The Restore tab says why its list could not be read and offers to try again. It used to say there was nothing to restore.
+- Adding an MCP server and joining a tailnet with a key no longer put the server's tokens or the key on a command line, where every account on that computer could read them in the process list.
+- A failed command no longer shows its whole command line, which could hold a key. A failed Tailscale join shows Tailscale's own reason.
+- Saving a settings or instructions file that is a symbolic link, such as a `~/CLAUDE.md` kept in a dotfiles folder, writes the file it points to. The link used to be replaced by a plain copy. A link inside a project that points out of its own folder is still replaced, so that a downloaded project cannot steer a save into your own files.
+- Saving `settings.json` or an instructions file from the panel keeps the file's permissions, on this computer and on SSH boxes. A file closed to other accounts used to become readable by them.
+- The plugin's folder on an SSH box, which holds Claude's output and your attachments, is open to your account only.
+- Phone notices reach a webhook written as `https://user:password@host/…`. They used to fail, and the password went to the log.
+- With the Terminal mirror switch on, Claude sessions compact with Claude Code's own `/compact` again. The switch alone used to send every session's compaction to dsh's one-shot summarizer, which never lowers the figure Claude Code reports, so dsh asked again before nearly every step, summarized an already condensed span and turned the result down with `summary is not smaller than the shadowed content`. With the switch on, a session still gets the one-shot summarizer while a terminal exchange is being shown or waits to be shown, or while its live Claude process has not read turns a terminal wrote. Thanks to @magalz (#429)
+- The plugin's `/compact` is there from the moment dsh opens a session. The first `/compact` after a dsh restart used to be dsh's own, until the session's first turn. Thanks to @magalz (#429)
+- The context card's Compact button no longer lets dsh compact the session just before the `/compact` it sends. Thanks to @magalz (#429)
+- A `/compact` that waited in the queue over a dsh restart, or behind another prompt, no longer compacts the session twice.
+- A message sent after a `/compact` you stopped gets its answer. Claude Code read it as instructions for the summary.
 - Adding an MCP server in the panel accepts an env var or header named `error`. It used to fail with only the value shown, and the server was not added.
 - The Instructions tab says "Loading…" until a slow SSH box answers. It used to say "No instructions for this workspace." while it was still asking, and also when the box failed to answer.
+- Sending a message right after Stop no longer shows the stopped reply again or fails the new turn, and Stop works while Claude is still starting or reconnecting.
+- An approval, question or plan review left open when dsh restarts is shown again. It used to be answered "deny". This covers Claude processes on this computer and on SSH boxes, with "Keep Claude running across dsh restarts" on.
+- A prompt is no longer sent to Claude a second time when dsh restarts before the answer is finished, also when Claude had only been thinking and you type before it answers.
+- A prompt you stopped after Claude had begun on it, but before it wrote anything, is no longer sent again with your next message, and the text of an answer you stopped no longer appears a second time above the next one.
+- After a dsh restart, Claude's output appears in the order it was written.
+- A connection that is cut between dsh and a running Claude Code process no longer raises an uncaught exception in dsh.
+- A message or a subagent's report during a usage limit no longer cancels the wait for the reset. The session was refused again and then never went on by itself.
+- After a usage limit resets, waiting sessions go on one every five seconds. They all started in the same second.
+- A session whose continue notice was queued when dsh went down again, before its turn began, goes on after the next start. It stayed idle until somebody typed.
+- After a usage limit resets, a lead is told which of its subagents go on by themselves, so it does not hand out their work again.
+- A usage limit lifted before its time is noticed within ten minutes, and the waiting sessions go on, also a session that was stopped shortly before the limit was lifted. That now also works when it was lifted while dsh was down; the sessions used to wait until the old time, which can be days.
+- Stop now also reaches Claude when it works on its own, after a background task for example, and waits for a dsh tool. Claude used to keep that turn open, other tools it had started ran on, and a message waiting behind it was answered after the Stop.
+- A turn that ends because the API is overloaded or "temporarily limiting requests" is tried again by itself after 2 minutes, then later each time, up to six times in a row. The session used to stand still until somebody wrote in it. The failed turn says how long it waits, and turning off `continueAfterLimit` turns this off too.
+- A full weekly limit of another model no longer holds up a session, and with usage credits used up a session waits for the plan's reset, which can be days before the credits renew.
+- A plugin reload while sessions wait for a usage reset no longer sends each of them the continue notice twice, and a notice that finds dsh still starting goes out a minute later.
+- A usage limit hit by a subagent no longer marks a turn that finished as stopped by the limit, and a limit that resets in more than 24 days is waited for in full.
+- A failed turn that came with no message names the kind of failure Claude Code reported.
+- A tab no longer misses an update that arrives while a large one is still being sent.
+- The first turn after a dsh restart runs with the session's own access, and the restart no longer ends a Claude that is still working.
+- Messages that waited in a session's queue when dsh was restarted are delivered after the restart, once each. dsh drops them when it stops.
+- Messages queued behind a Stop are still in the queue after a dsh restart, and wait for you to go on.
+- Narrowing a session's access no longer starts a new Claude on the next turn.
+- A session that was waiting in a dsh tool when dsh restarted, such as a lead waiting for a subagent or a subagent waiting for a background job, is continued after the restart like any other.
+- A Claude that works on by itself after a restart is no longer ended to make room for another one. `maxProcesses` counted it as idle.
+- After a dsh restart, a session is told once which of its dsh background jobs were lost, with their ids and commands. Nothing is run again, and a stopped session stays stopped. With `resumeAfterRestart: false` nothing is said, since the plugin that continues cut turns names the lost jobs.
+- Changing a session's access reaches a running Claude at once, wherever you change it: the shield, `/permission` or another tab. Moving off Full access while Claude works used to wait for the end of the turn. Full access for a Claude that was started with less begins with the next turn.
+- When dsh's approval policy refuses a command without asking anyone, Claude is no longer told that you denied it.
+- After a dsh restart, the saved slash commands are back in the menu at once. An open tab no longer sends over a thousand requests in the first ten seconds to rebuild it.
+- Starting many subagents no longer makes every open page ask for all its sessions' slash commands again, twice per subagent. With 20 subagents and six sessions open that was 240 requests, and the page's other requests waited about two seconds behind them.
+- While Claude works, the plugin no longer makes the browser style the whole page again each time a new running line is drawn.
+- Switching back to a long session is faster on a phone, and its cost and permission mode are there at once. They used to be blank for up to a second, and every panel asked for its data again while the page was still drawing.
+- A message or an approval answer sent while an SSH box is out of reach arrives once the box is back, also when dsh restarts in between. It used to be lost while the chat showed it as sent.
+- A reply that Claude finished on an SSH box or under a saved account while dsh was restarting appears by itself after the restart, without typing a message first.
+- Ending a Claude Code process on an SSH box is repeated until the box has taken it, also after a dsh restart, and works when the box's login shell is dash. It is given up after 7 days without reaching the box.
+- A session on an SSH box that was rebooted no longer waits for good when another program has Claude's old process number, and Claude is not started on a box whose disk is full, where dsh could not find it again.
+- A very long line from an SSH box, such as a tool result with images, no longer freezes dsh for seconds.
+- A box with thousands of stored sessions no longer spends many seconds of CPU on the start-up check of their logs, and opening a session or starting subagents no longer makes the plugin read every stored session again.
+- Opening prompt history, pressing Up to recall a prompt, opening the Tasks or Rewind tab, or searching sessions no longer freezes every open session for seconds when a transcript is very long. A 308 MB one held dsh for 2.6 seconds and now holds it for about 0.2.
+- With terminal sync on, a turn interrupted with Esc in a terminal shows up in dsh, and no longer slows down every later update of that session.
+- `/btw`, `/temporary` and `/ultracode` work from the first message on a new install. They were unknown until Claude had answered once, so `/temporary` typed first went to Claude as a message.
+- `/temporary` says that a dsh restart turns it off, and answers in Chinese on a Chinese page.
+- Secrets in variables named without an underscore, such as `PGPASSWORD`, are masked too.
+- A very long `idleTimeoutMs` or `processIdleMs` no longer ends Claude at once.
+- The MCP tab accepts only server names Claude Code takes, can remove a server whose name holds a dot or a space, and shows its refusals in Chinese on a Chinese page.
+- With `titleModel` empty, the skill report runs on the session's own model.
+- The Claude Code auto-update choice and the skipped version survive a crash while they are being saved.
+- A proxy's sign-in page in place of dsh's answer shows an error. It used to take down the panel tab or the Settings page.
+- The Memory, Rewind and Skills tabs, the second opinion setting and the model list say Loading, or what went wrong. They used to say there was nothing.
+- The reason an action was refused scrolls into view in the panel, and a screen reader says it.
+- A double click no longer confirms Remove, ends a session that is working, or sends End and Stop twice.
+- The panel stays visible when something asks for it while it is already open, and keyboard focus stays in the panel and in Settings when a button goes off or away.
+- Escape that belongs to a Chinese or Japanese input method no longer closes the panel or drops the edit of a waiting message. That edit starts in its text box.
+- The Compact card comes back and says why when the compaction could not start, and Diagnostics says why an MCP server could not be reconnected.
+- Diagnostics no longer reports a missing dsh hook while a session waits for an answer.
+- When dsh does not answer, or no longer accepts the browser, the panel and Settings say so in plain words. They used to show `Failed to fetch` or `HTTP 401`.
+- Errors about boxes, remote workspaces, transcripts, tasks, skill reports and usage come in the page's language and say what to do, in place of texts like `unknown box` or `connect ECONNREFUSED`.
+- Log out of a box says why it failed, and a Claude Code update stops spinning after 200 seconds when the box stops answering.
+- A Claude Code update that ends without saying which version is installed is offered again. It used to be hidden until the next release.
+- A Claude Code update that failed, for example with no network, is offered again with Retry. It used to disappear until the next release.
+- A box list or added-models list with an entry the plugin cannot read, or a settings file it may not open, is kept beside the new one. The next save used to overwrite it.
+- Waiting a full hour for a subagent no longer ends as a failed call. The plugin's limit for a dsh tool was the same hour, and is now 70 minutes.
+- A Claude Code notice in a shape the plugin does not know no longer costs the answer that follows it, and the log names any option an updated Claude Code no longer lists.
+- Diagnostics checks six more places where a dsh update could break a feature.
+- "Always update", "Send now", "Edit all" and "Send all now" can be pressed by voice control.
+- Settings texts for the proxy switch, the dsh system prompt and the free memory wait say what the plugin does.
+- The answer to a side question shows up at once. It used to take up to 30 seconds, and its age stood still while the card was open.
+- The warning before an idle Claude Code process is ended counts down each second.
+- A screen reader says a side question's answer and refused actions, says the plan limit card once instead of every minute, and hears which session each button in the session list belongs to.
+- When a card above the composer closes, keyboard focus goes to the composer.
+- In Safari, the Enter that confirms a word in a Chinese or Japanese input method no longer sends a question or picks a prompt.
+- In Windows contrast themes, switches show whether they are on, and the access shield shows keyboard focus.
+- The suggestion card folds without an animation when the system asks for reduced motion.
+- In a session of an extra account, the Tune tab, Rewind and Diagnostics now use that account's own Claude Code settings. On another box, Rewind and Diagnostics now use that box's.
+- Rewind and Diagnostics say so when a session that leaves out your Claude Code settings keeps no file checkpoints. The texts for an expired login, a call auto mode blocked and an MCP server that has not started yet now name the right place to go.
+- Saving project or local settings, or creating a project skill, in a remote workspace whose folder is not on the box now says so and writes nothing. The files used to land in your own `~/.claude` on that box. Thanks to @magalz (#430)
+- In Chinese, the errors for skills, instructions, settings, marketplaces and an imported file are in Chinese too.
+- Right after a dsh restart, a save in a remote workspace no longer goes to the placeholder folder on this computer.
+- On Windows, a session with a long system prompt no longer fails to start with `spawn ENAMETOOLONG`; dsh 0.3's computer use instructions alone take about half of the limit. A prompt over 16 KB now goes to Claude Code in a file. An SSH box or remote workspace still gets the prompt on the command line. Thanks to @magalz (#431)
+- On Windows, a session of a remote workspace you removed now says the workspace was removed, instead of ending with `claude exited -1: no output`. Thanks to @magalz (#432)
+- On Windows, the folder trust card writes your home folder as `~` and lists what the folder ships relative to it, instead of showing whole paths. Thanks to @magalz (#432)
 
 ## [1.8.1] - 2026-12-20
 

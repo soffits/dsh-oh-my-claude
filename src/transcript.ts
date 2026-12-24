@@ -4,15 +4,16 @@
 import type { CronResult } from "./cron-time.js";
 import { TYPED_META, isTypedSteerUuid } from "./typed-steers.js";
 import { stringOf, isJsonValue } from "./decode.js";
-import { open, readdir, stat } from "node:fs/promises";
+import { mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
 import type { Stats } from "node:fs";
-import { readAt } from "./remote-fs.js";
+import { eachLineAt, sizeAt } from "./remote-fs.js";
 import type { FsBox } from "./remote-fs.js";
-import { join, resolve } from "./host-path.js";
+import { dirname, join, resolve } from "./host-path.js";
 import type { JsonValue } from "./dsh.js";
 import { nativeToolName } from "./adapter/cli.js";
 import { formatToolCall, formatToolResult } from "./translator.js";
 import { serverText } from "./locale.js";
+import { serialQueue } from "./state.js";
 
 const UUID_FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
 const RESULT_TEXT_LIMIT = 4000;
@@ -60,6 +61,13 @@ const parseLine = (line: string): Rec | undefined => {
   }
 };
 
+/** Every row of a transcript's text, in order; a line that is not one is left out. */
+export const transcriptRows = (text: string): Array<Rec> =>
+  stripBom(text)
+    .split("\n")
+    .map(parseLine)
+    .filter((rec) => rec !== undefined);
+
 /** A row's timestamp in epoch milliseconds, or `fallback` when it has none that parses. */
 const timeOf = (rec: Rec | undefined, fallback: number): number => {
   const t = Date.parse(typeof rec?.timestamp === "string" ? rec.timestamp : "");
@@ -88,12 +96,28 @@ function promptText(content: unknown): string {
   return texts.join("\n");
 }
 
+/** A skill's text as dsh, and `skillContent` after it, writes it behind a `/name` line. */
+const SKILL_BLOCK =
+  /(?:^|\n\n)<skill_content name="([^"\n]*)">\n<skill_resources>\n[\s\S]*?\n<\/skill_instructions>\n<\/skill_content>(?=\n\n|$)/g;
+
+/** `text` without the skill blocks sent along with it. A block whose `/name` is nowhere in the rest
+ *  was not sent that way, so it is something a person pasted and stays. dsh takes a `/name` only
+ *  with space around it, so one inside a path does not count. */
+const withoutSkillBlocks = (text: string): string => {
+  const words = new Set(text.replaceAll(SKILL_BLOCK, "").split(/\s+/));
+
+  return text.replaceAll(SKILL_BLOCK, (block: string, name: string) =>
+    words.has(`/${name}`) ? "" : block,
+  );
+};
+
 /**
  * What a person typed, out of a prompt as the CLI stored it. dsh sends its own text in the same
  * user message: an approval-policy notice ahead of the prompt when the access mode changed, and its
  * runtime-context block after it. A Rewind row labelled with the raw text led with the notice
  * ("The approval policy changed from "never" to "ask" …") instead of the question asked, and
  * prompt recall brought a session's first prompt back with the block attached.
+ * A skill's text sent behind its `/name` line goes first, since it can hold any of the rest.
  * Text without these parts comes back trimmed and otherwise untouched, and so does text that
  * would be left empty.
  */
@@ -101,7 +125,7 @@ export const typedPrompt = (text: string): string => {
   // dsh's block starts on a line of its own after a blank line; the words mid-prompt are a person's.
   // dsh 0.2.2 follows the marker with "This snapshot supersedes earlier runtime-context snapshots."
   // on the same line, so the cut takes the rest of that line, not only a bare marker.
-  const typed = text
+  const typed = withoutSkillBlocks(text)
     .replace(/\n\nCurrent runtime context\.[^\n]*\n[\s\S]*$/, "")
     // dsh-agent-loop's runtime-context snapshot (`runtime-context.ts`, already in dsh 0.2.2-rc.5):
     // one `<system-reminder>` that opens "The following information describes your current
@@ -623,13 +647,11 @@ const agentIdOf = (result: unknown): string | undefined => {
  * Task reads the way the same run did while it was running instead of a call with nothing between
  * it and its result.
  */
-export function subagentText(text: string, limit = SUBAGENT_TEXT_LIMIT): string {
+export function subagentText(rows: ReadonlyArray<Rec>, limit = SUBAGENT_TEXT_LIMIT): string {
   const said: Array<string> = [];
 
-  for (const line of stripBom(text).split("\n")) {
-    const rec = parseLine(line);
-
-    if (rec?.type !== "assistant") {
+  for (const rec of rows) {
+    if (rec.type !== "assistant") {
       continue;
     }
 
@@ -645,7 +667,7 @@ export function subagentText(text: string, limit = SUBAGENT_TEXT_LIMIT): string 
 
 /**
  * Fold each subagent's own text into the step that called it, right behind the Task call, which is
- * where the live run put it. `texts` is keyed by Task call id; a subagent whose file could not be
+ * where the live run put it. `texts` is what each said, by Task call id; a subagent whose file could not be
  * read is simply not there, and its call resumes the way it does today.
  */
 export function attachSubagents(folded: FoldedTranscript, texts: Map<string, string>): void {
@@ -664,13 +686,7 @@ export function attachSubagents(folded: FoldedTranscript, texts: Map<string, str
           continue;
         }
 
-        const file = texts.get(block.id);
-
-        if (file === undefined) {
-          continue;
-        }
-
-        const said = subagentText(file);
+        const said = texts.get(block.id);
 
         if (said) {
           step.content.splice(i + 1, 0, { type: "reasoning", text: `↳ subagent\n${said}` });
@@ -773,12 +789,10 @@ const queueKey = (text: string): string => text.trim().slice(0, 200);
  *  canonical one, since it sits where the CLI actually delivered the message, so the queue row is
  *  skipped wherever its text turns up there, and kept where it does not, which is the case this
  *  reads queue rows for at all. */
-const deliveredAsPrompt = (text: string): Set<string> => {
+const deliveredAsPrompt = (rows: ReadonlyArray<Rec | undefined>): Set<string> => {
   const out = new Set<string>();
 
-  for (const line of stripBom(text).split("\n")) {
-    const rec = parseLine(line);
-
+  for (const rec of rows) {
     if (rec?.type !== "user") {
       continue;
     }
@@ -832,13 +846,11 @@ export function typedMessagesOf(rec: Rec): Array<string> {
 
 /** The uuids of a transcript's user rows: a marked mid-turn message the CLI delivered as a prompt
  *  of its own has one under its stdin line's uuid. */
-const userRowUuids = (text: string): Set<string> => {
+const userRowUuids = (rows: ReadonlyArray<Rec>): Set<string> => {
   const out = new Set<string>();
 
-  for (const line of stripBom(text).split("\n")) {
-    const rec = parseLine(line);
-
-    if (rec?.type === "user" && typeof rec.uuid === "string") {
+  for (const rec of rows) {
+    if (rec.type === "user" && typeof rec.uuid === "string") {
       out.add(rec.uuid);
     }
   }
@@ -851,9 +863,158 @@ const userRowUuids = (text: string): Set<string> => {
  *  sent, but never dropping a message the CLI removed: it keeps such a line and folds it at its own prompt
  *  arrival rather than showing a retraction. */
 export function foldTranscript(text: string): FoldedTranscript {
+  return foldRows(transcriptRows(text));
+}
+
+/** Above this a transcript waits its turn with the other large ones. One below it folds in under
+ *  half a second. */
+const LARGE_FOLD_BYTES = 32 * 1024 * 1024;
+
+/** One fold at a time, whoever asks: three tabs on a 442 MB transcript held 1.8 GB together
+ *  (2026-12-23). Small transcripts have a line of their own, so none waits seconds behind a large
+ *  one. A fold asks for no other fold while it holds its place, so a line always moves on. */
+const smallFolds = serialQueue();
+const largeFolds = serialQueue();
+
+/** `foldTranscript` for a file, or undefined when there is none. The file is read a piece at a time
+ *  and each row parsed as it arrives, so other sessions keep streaming meanwhile: read and folded
+ *  whole, a 308 MB transcript held the event loop for 2.6 s (2026-12-22). One on an SSH box waits
+ *  for no other: it is small, and a box that does not answer would hold up the ones here. Throws
+ *  what `readAt` throws. */
+export async function foldTranscriptAt(
+  box: FsBox,
+  path: string,
+): Promise<FoldedTranscript | undefined> {
+  /** Reads the rows and folds them. */
+  const fold = async () => {
+    const rows = await foldableRowsAt(box, path);
+
+    return rows && foldRows(rows);
+  };
+
+  if (box.sshHost) {
+    return fold();
+  }
+
+  const size = await sizeAt(box, path);
+
+  if (size === null) {
+    return undefined;
+  }
+
+  return size > LARGE_FOLD_BYTES ? largeFolds(fold) : smallFolds(fold);
+}
+
+/** The image blocks of a content list without the image itself, in place: a fold only says that
+ *  one was there. Looks inside tool results too. */
+const dropImageData = (content: unknown): void => {
+  for (const b of Array.isArray(content) ? content : []) {
+    if (isRec(b) && b.type === "image") {
+      delete b.source;
+    } else if (isRec(b) && b.type === "tool_result") {
+      dropImageData(b.content);
+    }
+  }
+};
+
+/** A row without what `foldRows` never looks at, or undefined when it looks at none of it. Most of a
+ *  transcript is such rows (progress, file snapshots), images and `toolUseResult`, the CLI's own copy
+ *  of a result with whole files in it: 510 MB of a 442 MB transcript's rows, 72 without them
+ *  (2026-12-23). A field `foldRows` starts to read has to be kept here too. Edits `rec` in place. */
+const foldable = (rec: Rec): Rec | undefined => {
+  if (rec.type === "attachment") {
+    return typedMessagesOf(rec).length > 0 ? rec : undefined;
+  }
+
+  if (rec.type === "summary" || rec.type === "queue-operation") {
+    return rec;
+  }
+
+  if (rec.type !== "user" && rec.type !== "assistant") {
+    return undefined;
+  }
+
+  dropImageData(isRec(rec.message) ? rec.message.content : undefined);
+
+  const result = isRec(rec.toolUseResult) ? rec.toolUseResult : undefined;
+
+  if (result) {
+    const { agentId, id, maxAgeMs, durable } = result;
+    rec.toolUseResult = { agentId, id, maxAgeMs, durable };
+  } else {
+    delete rec.toolUseResult;
+  }
+
+  return rec;
+};
+
+/** `transcriptRows` for a file read a piece at a time, each cut down to what a fold needs, or
+ *  undefined when there is none. */
+async function foldableRowsAt(box: FsBox, path: string): Promise<Array<Rec> | undefined> {
+  const rows: Array<Rec> = [];
+
+  const found = await eachLineAt(box, path, (line) => {
+    const rec = parseLine(stripBom(line));
+    const kept = rec && foldable(rec);
+
+    if (kept) {
+      rows.push(kept);
+    }
+  });
+
+  return found ? rows : undefined;
+}
+
+/** A line that calls one of the CLI's schedule tools; its list of tools names them without an input. */
+const SCHEDULE_CALL = /"name":"(?:CronCreate|CronDelete|ScheduleWakeup)","input"/;
+
+/** Only the calls that make or cancel a schedule and their results, folded as one turn. Every other
+ *  line is passed over unparsed: a dsh start reads this for each session whose Claude is still
+ *  running, and whole transcripts of a busy day are gigabytes. */
+export async function foldScheduleCalls(
+  box: FsBox,
+  path: string,
+): Promise<FoldedTranscript | undefined> {
+  // A step needs a turn to stand in; nobody reads this one's prompt.
+  const rows: Array<Rec> = [{ type: "user", message: { content: "schedules" } }];
+  const made = new Set<string>();
+
+  const found = await eachLineAt(box, path, (line) => {
+    // The plain search first: it passes over a long line several times faster than the pattern.
+    const calls =
+      (line.includes('"Cron') || line.includes('"ScheduleWakeup"')) && SCHEDULE_CALL.test(line);
+
+    const answers =
+      !calls &&
+      made.size > 0 &&
+      [...line.matchAll(/"tool_use_id":"([^"]+)"/g)].some((m) => made.has(m[1] ?? ""));
+
+    if (!calls && !answers) {
+      return;
+    }
+
+    const rec = parseLine(line);
+
+    if (!rec) {
+      return;
+    }
+
+    rows.push(rec);
+
+    for (const [, id] of calls ? line.matchAll(/"id":"([^"]+)"/g) : []) {
+      made.add(id ?? "");
+    }
+  });
+
+  return found ? foldRows(rows) : undefined;
+}
+
+/** The fold itself, over rows already parsed: it looks at them three times, and parsing them again
+ *  for each look was most of what a long transcript cost. */
+function foldRows(rows: ReadonlyArray<Rec>): FoldedTranscript {
   const turns: Array<FoldedTurn> = [];
-  const delivered = deliveredAsPrompt(text);
-  const promptUuids = userRowUuids(text);
+  const delivered = deliveredAsPrompt(rows);
+  const promptUuids = userRowUuids(rows);
   let cur: FoldedTurn | undefined;
   let title: string | undefined;
   let command = "";
@@ -889,10 +1050,8 @@ export function foldTranscript(text: string): FoldedTranscript {
     cur = { id, time: at, content: [{ type: "text", text: joined }], steps: [], steer: true };
   };
 
-  for (const line of stripBom(text).split("\n")) {
-    const rec = parseLine(line);
-
-    if (!rec || rec.isSidechain) {
+  for (const rec of rows) {
+    if (rec.isSidechain) {
       continue;
     }
 
@@ -1445,30 +1604,33 @@ const SDK_STAMPS = new Set(["sdk-cli", "sdk-ts", "sdk-py"]);
  * and neither do SDK stamps: another program driving the CLI is not a person to echo, and a CLI
  * too old to keep the stamp it was given (a remote box's 2.1.123 writes sdk-cli for this plugin's own
  * child) would otherwise see its own dsh turns come back as terminal ones.
- * A prompt is running until an assistant row with a terminal `stop_reason` lands; it and what
+ * A prompt is running until an assistant row with a terminal `stop_reason` lands, or the row the CLI
+ * writes when the person interrupts it; it and what
  * follows wait for the next read, so a reply that writes a sentence, calls a tool, then writes the
  * rest is mirrored whole, not cut at the sentence.
  */
 export function foreignTurns(text: string, own: string): ForeignTurns {
-  const lines: Array<string> = [];
+  const rows: Array<Rec> = [];
   const stamps = new Set<string>();
   let offset = 0;
-  let pending: { at: number; line: number } | undefined;
+  let pending: { at: number; row: number } | undefined;
   let lastPromptAt: number | undefined;
   let firstEnd: number | undefined;
-  const delivered = deliveredAsPrompt(text);
+  const lines = text.split("\n");
+  const parsed = lines.map(parseLine);
+  const delivered = deliveredAsPrompt(parsed);
 
-  for (const l of text.split("\n")) {
-    const e = parseLine(l);
+  for (const [i, l] of lines.entries()) {
+    const e = parsed[i];
     // A queued message carries no stamp to judge it by, only its text. Nothing this plugin drives
     // queues anything. dsh sends one prompt per turn over stream-json, and the queue is the
     // terminal's own, so a queue row is a person at a terminal, which is exactly what to mirror.
     const queued = e ? queuedPrompt(e) : undefined;
 
-    if (queued !== undefined && !delivered.has(queueKey(queued))) {
-      pending = { at: offset, line: lines.length };
+    if (e && queued !== undefined && !delivered.has(queueKey(queued))) {
+      pending = { at: offset, row: rows.length };
       lastPromptAt = offset;
-      lines.push(l);
+      rows.push(e);
     } else if (
       typeof e?.entrypoint === "string" &&
       e.entrypoint !== own &&
@@ -1477,39 +1639,42 @@ export function foreignTurns(text: string, own: string): ForeignTurns {
       stamps.add(e.entrypoint);
       const content = isRec(e.message) ? e.message.content : undefined;
 
+      // Esc in the terminal. The CLI writes this row and no closing reply, so the turn is over here.
+      if (e.type === "user" && CLI_ECHO.test(promptText(content))) {
+        pending = undefined;
+        firstEnd ??= offset + Buffer.byteLength(l) + 1;
+      }
       // A compaction summary sits inside the turn it interrupted: taken as a prompt, it cut the
       // batch there, and the fold, which opens no turn on it, then had no turn for the steps after.
-      if (
+      else if (
         e.type === "user" &&
         isPromptContent(content) &&
         !isSystemPrompt(e) &&
         e.isCompactSummary !== true
       ) {
-        pending = { at: offset, line: lines.length };
+        pending = { at: offset, row: rows.length };
         lastPromptAt = offset;
       } else if (e.type === "assistant" && endsTurn(isRec(e.message) ? e.message : undefined)) {
         pending = undefined;
         firstEnd ??= offset + Buffer.byteLength(l) + 1;
       }
 
-      lines.push(l);
+      rows.push(e);
     }
 
     offset += Buffer.byteLength(l) + 1;
   }
 
-  const done = pending ? lines.slice(0, pending.line) : lines;
+  const done = pending ? rows.slice(0, pending.row) : rows;
   const consumed = pending?.at ?? Buffer.byteLength(text);
   // The unfinished turn at the tail, folded up to whatever completed steps it has so far, so a live
   // stream can render it while it grows. foldTranscript drops a trailing prompt with no step, so a
   // just-typed prompt with no reply yet yields nothing here until its first step lands.
-  const runningLines = pending ? lines.slice(pending.line) : [];
-
-  const running =
-    runningLines.length > 0 ? foldTranscript(runningLines.join("\n")).turns[0] : undefined;
+  const runningRows = pending ? rows.slice(pending.row) : [];
+  const running = runningRows.length > 0 ? foldRows(runningRows).turns[0] : undefined;
 
   return {
-    turns: done.length === 0 ? [] : foldTranscript(done.join("\n")).turns,
+    turns: done.length === 0 ? [] : foldRows(done).turns,
     consumed,
     firstEnd: firstEnd ?? consumed,
     stamps,
@@ -1676,31 +1841,44 @@ export async function readTranscript(
   box: FsBox,
   path: string,
 ): Promise<FoldedTranscript | undefined> {
-  const file = await readAt(box, path);
+  const folded = await foldTranscriptAt(box, path);
 
-  if (file === null) {
-    return undefined;
-  }
-
-  const folded = foldTranscript(file.text);
-
-  if (folded.agents.size === 0) {
+  if (folded === undefined || folded.agents.size === 0) {
     return folded;
   }
 
   const dir = subagentsDir(path);
   const texts = new Map<string, string>();
-  await Promise.all(
-    [...folded.agents].map(async ([callId, agentId]) => {
-      // A subagent file that is not there is normal: the directory is a 2.1 addition, and a run the
-      // CLI never finished writing has none. The Task call resumes without its text either way.
-      const text = await readAt(box, join(dir, `agent-${agentId}.jsonl`)).catch(() => null);
 
-      if (text !== null) {
-        texts.set(callId, text.text);
+  /** Reads one subagent's file and keeps what it said. */
+  const read = async ([callId, agentId]: [string, string]): Promise<void> => {
+    const rows: Array<Rec> = [];
+
+    // A subagent file that is not there is normal: the directory is a 2.1 addition, and a run the
+    // CLI never finished writing has none. The Task call resumes without its text either way.
+    const found = await eachLineAt(box, join(dir, `agent-${agentId}.jsonl`), (line) => {
+      const rec = parseLine(stripBom(line));
+
+      if (rec?.type === "assistant") {
+        rows.push(rec);
       }
-    }),
-  );
+    }).catch(() => false);
+
+    if (found) {
+      texts.set(callId, subagentText(rows));
+    }
+  };
+
+  // Here one at a time: 26 at once held 240 MB more than the transcript itself (2026-12-23). Over ssh
+  // the files are small and each is a round trip, or a timeout when the box went away.
+  if (box.sshHost) {
+    await Promise.all([...folded.agents].map(read));
+  } else {
+    for (const agent of folded.agents) {
+      await read(agent);
+    }
+  }
+
   attachSubagents(folded, texts);
 
   return folded;
@@ -1780,29 +1958,107 @@ const humanRowText = (entry: Rec | undefined): string => {
   return commandPrompt(plain) ?? plain;
 };
 
-/** Whether a transcript row is an assistant row calling one of Claude Code's own tools, not a dsh
- *  tool reached over the bridge (`mcp__dsh__*`). */
-const callsClaudeCodeTool = (entry: Rec | undefined): boolean => {
+/** The tool calls of an assistant row, none for any other row. */
+const toolCallsOf = (entry: Rec | undefined): Array<Rec> => {
   const content =
     entry?.type === "assistant" && isRec(entry.message) ? entry.message.content : undefined;
 
-  return (
-    Array.isArray(content) &&
-    content.some(
-      (b) => isRec(b) && b.type === "tool_use" && !String(b.name).startsWith("mcp__dsh__"),
-    )
-  );
+  return Array.isArray(content)
+    ? content.filter((b): b is Rec => isRec(b) && b.type === "tool_use")
+    : [];
 };
 
-/** Whether a transcript row is the assistant row that made tool call `id`. */
-const callsTool = (entry: Rec | undefined, id: string): boolean => {
-  const content =
-    entry?.type === "assistant" && isRec(entry.message) ? entry.message.content : undefined;
+/** A row a fork's cut can depend on, by its line: a prompt's text, or the ids of an assistant row's
+ *  tool calls and whether one is Claude Code's own tool rather than a dsh one (`mcp__dsh__*`). */
+type ForkMark = { at: number; prompt: string } | { at: number; ids: Array<unknown>; own: boolean };
 
-  return (
-    Array.isArray(content) && content.some((b) => isRec(b) && b.type === "tool_use" && b.id === id)
-  );
+/** Hands `use` every line that is not empty, without the byte-order mark a file can start with. */
+const filledLines = (use: (line: string) => void): ((line: string) => void) => {
+  let first = true;
+
+  return (line) => {
+    const text = first ? stripBom(line) : line;
+    first = false;
+
+    if (text !== "") {
+      use(text);
+    }
+  };
 };
+
+/** How many of the transcript's filled lines a fork keeps, or undefined when there is no file. See
+ *  `forkTranscriptTo` for where the cut falls. */
+async function forkEnd(src: string, point: ForkPoint): Promise<number | undefined> {
+  const marks: Array<ForkMark> = [];
+  let count = 0;
+
+  const found = await eachLineAt(
+    {},
+    src,
+    filledLines((line) => {
+      const entry = parseLine(line);
+      const calls = toolCallsOf(entry);
+      const at = count++;
+
+      if (isHumanRow(entry)) {
+        marks.push({ at, prompt: humanRowText(entry) });
+      } else if (calls.length > 0) {
+        const own = calls.some((b) => !String(b.name).startsWith("mcp__dsh__"));
+        marks.push({ at, ids: calls.map((b) => b.id), own });
+      }
+    }),
+  );
+
+  if (!found) {
+    return undefined;
+  }
+
+  let anchor = -1;
+  let after: ReadonlyArray<string> = [];
+
+  for (const candidate of point.anchors ?? []) {
+    anchor = marks.findIndex((m) => "ids" in m && m.ids.includes(candidate.toolUseId));
+
+    if (anchor >= 0) {
+      after = candidate.after.map(spaced);
+      break;
+    }
+  }
+
+  if (anchor < 0) {
+    const cut = point.keep > 0 ? marks.filter((m) => "prompt" in m)[point.keep] : undefined;
+
+    return cut?.at ?? count;
+  }
+
+  // Past the anchor, a prompt row is kept when the kept history has its text: matching rather
+  // than counting, since a message sent mid-turn is a kept prompt with no row of its own. A
+  // Claude Code call past the anchor is later work, the anchor being the newest kept one, so the
+  // cut stops at the prompt that started it (a message dsh logged before the branch point but
+  // Claude answered after it, seen 2026-12-01). dsh's own tools stay: the kept history names
+  // them by dsh's ids, which the transcript never holds. The kept texts are matched in order and
+  // each once, so a later prompt repeating one ("ok", "continue") is past the branch point; a kept
+  // text with no row (sent mid-turn) is skipped over, never reused.
+  let lastPrompt: number | undefined;
+  let next = 0;
+
+  for (const m of marks.slice(anchor + 1)) {
+    if ("prompt" in m) {
+      const match = after.findIndex((t, j) => j >= next && storedHolds(new Set([t]), m.prompt));
+
+      if (match < 0) {
+        return m.at;
+      }
+
+      next = match + 1;
+      lastPrompt = m.at;
+    } else if (m.own) {
+      return lastPrompt ?? m.at;
+    }
+  }
+
+  return count;
+}
 
 /**
  * A Claude Code transcript copied under a new id and cut where a dsh fork's kept history ends, so a
@@ -1815,72 +2071,65 @@ const callsTool = (entry: Rec | undefined, id: string): boolean => {
  * by up to 1,119 rows (2026-12-01). Past the anchor the prompt rows are matched by text (see
  * `ForkPoint`). With no such call in the transcript, it falls back to cutting before the (keep+1)-th
  * prompt row; keep <= 0 keeps everything.
+ *
+ * Read twice, a piece at a time: once to find the cut, once to copy the lines before it. Held whole,
+ * a 442 MB transcript took 3.7 GB and stopped every session for 8 s (2026-12-23), and one past 512 MB
+ * could not be read at all. `dest` appears whole or not at all, readable by this user only. Answers
+ * false when there is no `src`; throws when it cannot be read or `dest` cannot be written.
  */
-export function forkTranscriptText(
-  text: string,
+export async function forkTranscriptTo(
+  src: string,
+  dest: string,
   fromId: string,
   toId: string,
   at: number | ForkPoint,
-): string {
-  const point: ForkPoint = typeof at === "number" ? { keep: at } : at;
-  const lines = stripBom(text).split("\n").filter(Boolean);
-  // Parsed once: every candidate anchor and both cut loops read the same rows.
-  const rows = lines.map((line) => parseLine(line));
-  let anchor = -1;
-  let after: ReadonlyArray<string> = [];
+): Promise<boolean> {
+  const end = await forkEnd(src, typeof at === "number" ? { keep: at } : at);
 
-  for (const candidate of point.anchors ?? []) {
-    anchor = rows.findIndex((entry) => callsTool(entry, candidate.toolUseId));
-
-    if (anchor >= 0) {
-      after = candidate.after.map(spaced);
-      break;
-    }
+  if (end === undefined) {
+    return false;
   }
 
-  let end = lines.length;
+  await mkdir(dirname(dest), { recursive: true });
+  // Always the same name: a copy that dsh's end cut short is written over by the next try.
+  const tmp = `${dest}.tmp`;
+  const file = await open(tmp, "w", 0o600);
 
-  if (anchor >= 0) {
-    // Past the anchor, a prompt row is kept when the kept history has its text: matching rather
-    // than counting, since a message sent mid-turn is a kept prompt with no row of its own. A
-    // Claude Code call past the anchor is later work, the anchor being the newest kept one, so the
-    // cut stops at the prompt that started it (a message dsh logged before the branch point but
-    // Claude answered after it, seen 2026-12-01). dsh's own tools stay: the kept history names
-    // them by dsh's ids, which the transcript never holds. The kept texts are matched in order and
-    // each once, so a later prompt repeating one ("ok", "continue") is past the branch point; a kept
-    // text with no row (sent mid-turn) is skipped over, never reused.
-    let lastPrompt = -1;
-    let next = 0;
+  try {
+    let copied = 0;
+    // A transcript with no line at all copies as one empty line, which every reader passes over.
+    let held = end === 0 ? "\n" : "";
 
-    for (let i = anchor + 1; i < rows.length; i++) {
-      const entry = rows[i];
+    try {
+      await eachLineAt(
+        {},
+        src,
+        filledLines((line) => {
+          if (copied < end) {
+            copied++;
+            held += `${line.replaceAll(fromId, toId)}\n`;
+          }
+        }),
+        async () => {
+          await file.appendFile(held);
+          held = "";
 
-      if (isHumanRow(entry)) {
-        const prompt = humanRowText(entry);
-        const match = after.findIndex((t, j) => j >= next && storedHolds(new Set([t]), prompt));
-
-        if (match < 0) {
-          end = i;
-          break;
-        }
-
-        next = match + 1;
-        lastPrompt = i;
-      } else if (callsClaudeCodeTool(entry)) {
-        end = lastPrompt >= 0 ? lastPrompt : i;
-        break;
-      }
+          return copied < end;
+        },
+      );
+    } finally {
+      await file.close();
     }
-  } else if (point.keep > 0) {
-    let prompts = 0;
 
-    for (let i = 0; i < rows.length; i++) {
-      if (isHumanRow(rows[i]) && ++prompts > point.keep) {
-        end = i;
-        break;
-      }
+    if (copied < end) {
+      throw new Error("the transcript got shorter while it was copied");
     }
+
+    await rename(tmp, dest);
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw error;
   }
 
-  return `${lines.slice(0, end).join("\n").replaceAll(fromId, toId)}\n`;
+  return true;
 }

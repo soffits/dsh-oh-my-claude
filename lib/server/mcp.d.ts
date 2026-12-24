@@ -161,6 +161,8 @@ export interface RpcEnv {
     /** `deferTools` patterns: tools that stay behind ToolSearch although dsh loads them up front. */
     deferTools?: ReadonlyArray<string>;
     log?: (level: string, msg: string) => void;
+    /** dsh's image store, for the images of a tool that runs here rather than in a live turn. */
+    attachments?: PluginContext["attachments"];
 }
 /** The tools a tools/list answers `env.agent` with right now: dsh's, then the bridge's own the
  *  host provided. */

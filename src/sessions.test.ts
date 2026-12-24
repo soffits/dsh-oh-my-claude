@@ -1,6 +1,5 @@
 // Offline self-check: node src/sessions.test.js. No CLI, no network.
 import assert from "node:assert/strict";
-import { setTimeout as sleep } from "node:timers/promises";
 import type { Row } from "./session-repair.js";
 import { execFileSync } from "node:child_process";
 import {
@@ -9,8 +8,10 @@ import {
   chmod,
   mkdir,
   readFile,
+  realpath,
   rm,
   stat,
+  symlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
@@ -19,6 +20,7 @@ import { join } from "node:path";
 import type { FetchLike, RouteHost } from "./sessions.js";
 import {
   dshSessionsFor,
+  failureText,
   openTranscriptOnce,
   createVersion,
   probeBox,
@@ -40,6 +42,7 @@ import {
   knownCwd,
   sessionCwd,
   SESSION_INDEX_MS,
+  addToSessionList,
   cachedSessionList,
   forgetSessionList,
   warmSessionLists,
@@ -82,6 +85,26 @@ import type {
   SessionId,
   SessionPersistence,
 } from "./dsh.js";
+
+// A failed command is reported by program name: node's own message quotes the whole command line,
+// which for `tailscale up` holds the key and for `claude mcp add-json` the server's tokens.
+{
+  const line = "Command failed: sh -c tailscale up --auth-key 'k-1'";
+
+  assert.equal(
+    failureText("sh", { message: line, code: 1, killed: false }, ""),
+    "Command failed: sh",
+  );
+  assert.equal(
+    failureText("sh", { message: line, code: null, killed: true }, "\n"),
+    "Command failed: sh (timed out)",
+  );
+  assert.equal(failureText("sh", { message: line, code: 1 }, "bad key\n"), "bad key");
+  assert.equal(
+    failureText("nope", { message: "spawn nope ENOENT", code: "ENOENT" }, ""),
+    "spawn nope ENOENT",
+  );
+}
 
 // probeBox forwards init.method and init.body, plus content-type when body is set. Fake fetch, no network.
 {
@@ -296,7 +319,7 @@ import type {
   });
   assert.ok(routes.handler());
 
-  const { send } = await serveRoutes(routes.handler);
+  const { origin, send } = await serveRoutes(routes.handler);
 
   /** One request to the routes, its body parsed as JSON. */
   const respond = async (method: string, url: string, body?: string) => {
@@ -311,7 +334,7 @@ import type {
 
   // 404: unknown box url
   r = await respond("GET", "/dsh-oh-my-claude/boxes/settings?url=http://z");
-  assert.equal(r.error, "unknown box");
+  assert.match(String(r.error), /^This box is not in the list/);
 
   // Memory routes: list, read, write, delete under <project dir>/memory; names are bare .md files.
   const cwd = "/work/app";
@@ -457,6 +480,7 @@ import type {
       "plugin changes",
     ],
     ["/mcp-servers/remove", { session: "sid1", name: "srv" }, "MCP server changes"],
+    ["/mcp-servers/remove", { session: "sid1", name: "my.server" }, "MCP server changes"],
     [
       "/mcp-servers/add",
       { session: "sid1", name: "srv", scope: "user", transport: "stdio", command: "x" },
@@ -465,6 +489,11 @@ import type {
   ] as const) {
     r = await respond("POST", `/dsh-oh-my-claude${path}?${onBox}`, JSON.stringify(body));
     assert.equal(r.error, `${what} do not reach an SSH box yet`, `${path} refuses an ssh box`);
+
+    setClientLocale("zh");
+    r = await respond("POST", `/dsh-oh-my-claude${path}?${onBox}`, JSON.stringify(body));
+    setClientLocale(undefined);
+    assert.match(String(r.error), /SSH 主机/, `${path} refuses in the page's language`);
   }
 
   // A remote workspace's files are on its box under the real remote path, whichever model the
@@ -571,6 +600,32 @@ import type {
   assert.equal(file, transcript, "the download is the file as it sits on disk");
   r = await respond("GET", "/dsh-oh-my-claude/transcript?id=00000000-0000-0000-0000-000000000000");
   assert.equal(r.error, "transcript not found");
+
+  // Longer than one piece, and not valid text at the end: the bytes come as they are. One that opens
+  // but cannot be read is still answered with an error.
+  const long = Buffer.concat([Buffer.from("设计\r\n".repeat(60_000)), Buffer.from([0xff, 0xe8])]);
+  await writeFile(join(tmp, "imported", "33333333-2222-3333-4444-555555555555.jsonl"), long);
+  await mkdir(join(tmp, "imported", "44444444-2222-3333-4444-555555555555.jsonl"));
+
+  const down = await globalThis.fetch(
+    origin + "/dsh-oh-my-claude/transcript?id=33333333-2222-3333-4444-555555555555",
+  );
+
+  assert.equal(down.status, 200);
+  assert.equal(down.headers.get("content-type"), "application/x-ndjson; charset=utf-8");
+  assert.equal(
+    down.headers.get("content-disposition"),
+    'attachment; filename="33333333-2222-3333-4444-555555555555.jsonl"',
+  );
+  assert.equal(down.headers.get("cache-control"), "no-store");
+  assert.ok(Buffer.from(await down.arrayBuffer()).equals(long));
+
+  const bad = await globalThis.fetch(
+    origin + "/dsh-oh-my-claude/transcript?id=44444444-2222-3333-4444-555555555555",
+  );
+
+  assert.equal(bad.status, 500);
+  assert.match(await bad.text(), /"error":"EISDIR/);
 
   // Rewind prompt list: user prompts of the session's transcript, newest first, by uuid.
   await mkdir(join(tmp, "claude", "projects", projectDirName(cwd)), { recursive: true });
@@ -917,6 +972,20 @@ import type {
     1,
     "the refused save left the file alone",
   );
+  // An extra account on this computer has a user file of its own, and a save from its session goes
+  // there, not into the main account's.
+  await mkdir(join(tmp, "other"), { recursive: true });
+  await respond(
+    "PUT",
+    "/dsh-oh-my-claude/settings?provider=claude-code-other",
+    JSON.stringify({ text: '{"a":9}\n', scope: "user" }),
+  );
+  assert.equal(JSON.parse(await readFile(join(tmp, "other", "settings.json"), "utf8")).a, 9);
+  assert.equal(JSON.parse(await readFile(userSettings, "utf8")).a, 1);
+  // Settings can hold API keys: a file the person made private is still private after a save.
+  await chmod(userSettings, 0o600);
+  await writeFile(`${userSettings}.bak`, "{}");
+  await chmod(`${userSettings}.bak`, 0o644);
   r = await respond("GET", "/dsh-oh-my-claude/settings");
   r = await respond(
     "PUT",
@@ -925,6 +994,21 @@ import type {
   );
   assert.ok(r.mtime > 0, "the mtime the read answered is accepted");
   assert.equal(JSON.parse(await readFile(userSettings, "utf8")).a, 3);
+
+  if (process.platform !== "win32") {
+    for (const file of [userSettings, `${userSettings}.bak`]) {
+      assert.equal((await stat(file)).mode & 0o777, 0o600, `${file} is private`);
+    }
+
+    // A read-only backup, which a read-only file leaves behind, does not stop the next save.
+    await chmod(`${userSettings}.bak`, 0o400);
+    r = await respond(
+      "PUT",
+      "/dsh-oh-my-claude/settings",
+      JSON.stringify({ text: '{"a":3}\n', scope: "user" }),
+    );
+    assert.ok(r.mtime > 0, "saved over a read-only backup");
+  }
 
   // Below a repository's root the local file is the root's, where the CLI reads and writes it,
   // while the project file stays the session directory's own. A local save lands in the root.
@@ -1692,7 +1776,6 @@ const responder = async (handler: () => RouteHandler | undefined) => {
     let written: { header: SessionHeader; events: Array<SessionEvent> } | undefined;
 
     const ws = fakeWorkspace("w1", {
-      path: cwd,
       title: "work",
       attachSession: async (sid) =>
         void attached.push({ id: sid, events: written?.events.length ?? 0 }),
@@ -2076,6 +2159,54 @@ const responder = async (handler: () => RouteHandler | undefined) => {
     "the redirect map gets the seed, then the reconciled list, and nothing per read",
   );
   console.log("remote-workspace sync ok");
+}
+
+// A new remote workspace records its placeholder folder itself, links resolved, since that is the cwd
+// its sessions carry. dsh's row is asked for its id only: from dsh 0.4 it holds no path.
+{
+  const tmp = tempDir("dsh-rws-create-test-");
+  await mkdir(join(tmp, "real"));
+  await symlink(join(tmp, "real"), join(tmp, "state"));
+  const remoteWorkspacesPath = join(tmp, "state", "remote-workspaces.json");
+  const created: Array<string> = [];
+
+  const routes = fakeRouteHost({
+    workspaceRegistry: {
+      get: (id) => fakeWorkspace(id),
+      create: async (path) => {
+        created.push(path);
+
+        return fakeWorkspace("w9");
+      },
+    },
+  });
+
+  registerSessionRoutes(routes.ctx, {
+    log: () => {},
+    remoteWorkspacesPath,
+    projectDir: (cwd: string) => [join(tmp, "claude", "projects", projectDirName(cwd))],
+    projectsDir: [join(tmp, "claude", "projects")],
+    startedIds: async () => [],
+    claudeIdOf: (id: string) => id,
+    configDir: join(tmp, "claude"),
+    boxesPath: join(tmp, "boxes.json"),
+    importedDir: join(tmp, "imported"),
+    instanceFor: () => undefined,
+  });
+  const respond = await responder(routes.handler);
+
+  const r = await respond(
+    "POST",
+    "/dsh-oh-my-claude/remote-workspaces",
+    JSON.stringify({ name: "App", host: "devbox", remoteCwd: "/srv/app" }),
+  );
+
+  assert.equal(r.status, 200);
+  assert.equal(created.length, 1);
+  assert.ok(created[0]?.startsWith(join(await realpath(tmp), "real", "remote-workspaces")));
+  const [row] = await readRemoteWorkspaces(remoteWorkspacesPath);
+  assert.equal(row?.path, created[0], "the row names the folder the sessions run in");
+  assert.equal(row?.workspaceId, "w9");
 }
 
 // Removing a box removes the remote workspaces pinned to it, through the same deletion the card's
@@ -3487,6 +3618,16 @@ console.log("sessions ok");
 
   assert.equal(slowLists, 2, "the next one was");
 
+  // A session announced while a list() runs may be missing from its answer, so that is not kept.
+  slowLists = 0;
+  forgetSessionList(slow);
+  const during = cachedSessionList(slow);
+  addToSessionList(slow, { id: "s9", cwd: "/work/s9" });
+  release();
+  await during;
+  await cachedSessionList(slow);
+  assert.equal(slowLists, 2, "read again after a session was announced mid-read");
+
   // Callers that arrive while a build started since the latest forget runs share it: 20 subagents
   // spawned at once used to run a `list()` for every request in between (2026-12-04). One that
   // arrives after a newer forget reads again, so it never misses the session that forget was for.
@@ -3591,8 +3732,8 @@ console.log("sessions ok");
   console.log("session index ok");
 }
 
-// dsh's `session/created` drops the kept session list, so a transcript a new dsh session owns is
-// listed with that session on the next Sessions request rather than once the list expires.
+// dsh's `session/created` adds the session to the kept list, so a transcript it owns is listed with
+// it on the next Sessions request, and a burst of new sessions does not read every stored one again.
 {
   const root = tempDir("omc-owned-");
   const cwd = "/work/owned";
@@ -3621,11 +3762,11 @@ console.log("sessions ok");
 
   const persisted = [{ id: "other", cwd }];
   const routes = fakeRouteHost({ persisted });
-  const created: Array<() => void> = [];
+  const created: Array<(session?: unknown) => void> = [];
 
   routes.ctx.on = (event, cb) => {
     if (event === "session/created") {
-      created.push(() => cb());
+      created.push((session) => cb(session));
     }
   };
 
@@ -3658,13 +3799,6 @@ console.log("sessions ok");
   assert.equal(await owner(), undefined, "the kept list answers until dsh says otherwise");
   assert.equal(created.length, 1, "registration listens for session/created");
 
-  created[0]?.();
-
-  assert.equal(await owner(), tid, "session/created drops the kept list");
-
-  // The later drop (in case dsh announced the session before its log was on disk) is one timer a
-  // burst pushes back, not one per session: a drop 2 s after the first of two sessions 1 s apart
-  // would make the next request read every session again while the second's is still to come.
   // The fake store's `list()` maps over `persisted` once per read.
   let reads = 0;
   const map = persisted.map.bind(persisted);
@@ -3677,18 +3811,21 @@ console.log("sessions ok");
     return map(fn);
   };
 
-  created[0]?.();
+  created[0]?.({ header: { id: tid, cwd } });
+  assert.equal(await owner(), tid, "the new session is in the kept list");
+
+  for (const n of [1, 2, 3]) {
+    created[0]?.({ header: { id: `child-${n}`, cwd } });
+    await owner();
+  }
+
+  created[0]?.({ header: { id: "other", cwd } });
   await owner();
-  await sleep(1000);
-  created[0]?.();
+  assert.equal(reads, 0, "no new or loaded session reads the stored ones again");
+
+  created[0]?.({});
   await owner();
-  assert.equal(reads, 2, "each new session drops the list at once");
-  await sleep(1300);
-  await owner();
-  assert.equal(reads, 2, "2.3 s after the first, 1.3 s after the second, the kept list answers");
-  await sleep(1500);
-  await owner();
-  assert.equal(reads, 3, "2 s after the last, it is read once more");
+  assert.equal(reads, 1, "an announcement that names no session drops the list instead");
   console.log("owned list follows session/created ok");
 }
 

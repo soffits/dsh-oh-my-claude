@@ -19,20 +19,24 @@ export declare function stateDir(providerId: string): string;
 export declare function serialQueue(): <T>(work: () => Promise<T>) => Promise<T>;
 /** Append one line to the resume trace; best effort, never throws. */
 export declare function trace(fileOrLine: string, maybeLine?: string): Promise<void>;
+/** Put `text` in place of `file` in one step: into a temp name beside it, then renamed over it. When
+ *  that fails (a full disk) the old file stands and the temp one goes, or every save tried on a full
+ *  disk would leave one more. The temp name carries a uuid, since two writers to one path would
+ *  otherwise share it, and the loser's rename would find the file the winner already moved. */
+export declare function replaceFile(file: string, text: string, mode?: number): Promise<void>;
 /**
- * Write JSON so a crash mid-write cannot leave half a file behind: into a temp name in the same
- * directory, then rename over, which is atomic on one filesystem.
+ * Write JSON so a crash mid-write cannot leave half a file behind (`replaceFile`).
  *
  * Every store in this module is read-modify-write, and every reader treats an unparseable file as
  * empty. A truncated write is therefore not the loss of one entry but of the whole ledger: the next
- * save reads nothing and writes the map back from nothing. The temp name carries a uuid because two
- * writers to one path would otherwise share it, and the loser's rename would find the file the
- * winner already moved.
+ * save reads nothing and writes the map back from nothing.
  */
 export declare function writeJson(file: string, value: unknown, opts?: {
     pretty?: boolean;
     mode?: number;
     ours?: boolean;
+    /** False for stored JSON this store's reader takes as empty; see `keepUnreadable`. */
+    fits?: (stored: unknown) => boolean;
 }): Promise<void>;
 /** Record (or clear) that a session's turn is running; serialized read-modify-write. */
 export declare function markBusy(id: string, on: boolean, path?: string): Promise<void>;
@@ -60,8 +64,9 @@ export declare function pendingSelection(events: ReadonlyArray<{
 export declare const COMMAND_UNSEEN_MS: number;
 /** The bridged slash-command names a frame named within `COMMAND_UNSEEN_MS` of `now`, or an empty
  *  list when the file is missing or unreadable. A restart restores from here without a frame, so
- *  the age filter is what drops a gone name from the menu. Never throws. */
-export declare function loadCommandCatalog(dir: string, now?: number): Promise<Array<string>>;
+ *  the age filter is what drops a gone name from the menu. Never throws. Read synchronously: the
+ *  restore has to register every name inside dsh's boot signal, before a page can connect. */
+export declare function loadCommandCatalog(dir: string, now?: number): Array<string>;
 /** Stamp `names` as named by an init frame at `now`, keep the other saved names, and drop every
  *  name no frame has named for `COMMAND_UNSEEN_MS`. Writes the names to `commands.json` and their
  *  stamps to `commands-seen.json`. A write that fails leaves the menu to the next init frame, not
@@ -77,11 +82,27 @@ export declare function saveHold(dir: string, sessionId: string, record: unknown
  * old hold's exit arrives, and that exit must not take the new record with it.
  */
 export declare function dropHold(dir: string, sessionId: string, name?: string): Promise<void>;
-/** Each waiting session's reset time, keyed by session id. A missing or corrupt file reads as no
- *  waits, and an entry whose value is not a number is dropped. Never throws. */
-export declare function loadLimitWaits(dir: string): Promise<Map<string, number>>;
-/** Record (or with `resetAt` undefined, forget) a session's wait; saves serialize. */
-export declare function saveLimitWait(dir: string, sessionId: string, resetAt: number | undefined): Promise<void>;
+/** A session's wait as the next dsh needs it. A bare number in the file is an `at` alone: every file
+ *  from before the other fields, and still every wait that has none of them. */
+export interface StoredWait {
+    /** When the wait ends, in ms since the epoch. */
+    at: number;
+    /** When the refusal came, in ms since the epoch. */
+    since?: number;
+    /** How often in a row the session went on before `at` and was refused again. */
+    early?: number;
+    /** The model it was refused on. */
+    model?: string;
+    /** `at` is a guess: the refusal named no time. */
+    blind?: boolean;
+    /** The API was throttling requests, not a usage limit: how many times in a row by now. */
+    throttled?: number;
+}
+/** Each waiting session's wait, keyed by session id. A missing or corrupt file reads as no waits,
+ *  and an entry that names no time is dropped. Never throws. */
+export declare function loadLimitWaits(dir: string): Promise<Map<string, StoredWait>>;
+/** Record (or with `wait` undefined, forget) a session's wait; saves serialize. */
+export declare function saveLimitWait(dir: string, sessionId: string, wait: StoredWait | undefined): Promise<void>;
 /** Scratch cwd for title and compaction one-shots, so their transcripts stay out of workspaces. */
 export declare const auxCwd: () => Promise<string>;
 /**
@@ -130,6 +151,11 @@ export declare function secureStorageDir(home: string, envDir?: string | undefin
  * the login on macOS, under the entry named for that config dir (keychainService).
  */
 export declare function authHeaders(home?: string, keychain?: (() => Promise<string | null>) | undefined): Promise<Record<string, string> | null>;
+/** The credentials text `authHeaders` reads for this config dir, whether its token still holds or not. */
+export declare function storedLogin(home?: string): Promise<string | null>;
+/** Whether these credentials hold a login whose token has run out: Claude renews it by itself the next
+ *  time it works, so nobody has to log in. */
+export declare function loginRanOut(raw: string | null): boolean;
 /** The same read from the text of a credentials file already in hand: a remote box's, fetched
  *  over ssh, decodes here the way this box's does. */
 export declare function authHeadersFrom(raw: string | null): Record<string, string> | null;
@@ -143,13 +169,17 @@ interface LooseEvent {
     type: string;
     data?: unknown;
 }
+/** Whether an inbox message is a notice of `plugin`, or carries one of `texts` as a block. */
+export declare function isNoticeOf(m: unknown, plugin: string, texts: ReadonlyArray<string>): boolean;
 /**
- * True when the session log already holds a next-turn inbox message from `plugin` that no turn
- * has consumed yet (an `agent/inbox/spliced` after the last `turn/start`). dsh restores the inbox
- * from the log on resume, so nudging again would queue a duplicate notice (14 of them on
- * 2026-09-05 after a crash loop).
+ * True when the session's inbox still holds a notice from `plugin`, or one of `texts`: in the
+ * next-turn queue, or in `target`, since a message from a parent waits in a subagent's next step.
+ * dsh restores the inbox from the log on resume, so nudging again would queue a duplicate notice
+ * (14 of them on 2026-09-05 after a crash loop). The queue is replayed as dsh does it: a turn takes
+ * its message out with a splice, and so does a notice the plugin withdrew, which counted as waiting
+ * for good and kept a session from ever being continued after a usage limit (2026-12-23).
  */
-export declare function hasPendingNotice(events: Iterable<LooseEvent>, plugin: string, texts?: ReadonlyArray<string>): boolean;
+export declare function hasPendingNotice(events: Iterable<LooseEvent>, plugin: string, texts?: ReadonlyArray<string>, target?: "next-turn" | "next-step"): boolean;
 /** Claude Code permission modes the CLI accepts for `--permission-mode` and `set_permission_mode`. */
 export declare const PERMISSION_MODES: readonly ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"];
 export type PermissionMode = (typeof PERMISSION_MODES)[number];
@@ -162,7 +192,9 @@ export declare const modesUpTo: (ceiling: PermissionMode) => Array<PermissionMod
 export declare const PERMISSION_MODES_FILE: (d: string) => string;
 /** Per-session turn cost records; keyed by dsh session id; value is a ring buffer of last 50. */
 export declare const TURNS_FILE: (d: string) => string;
-/** Load the per-session permission mode overrides from disk. */
+/** Load the per-session permission mode overrides from disk. A file that is cut or has a typo still
+ *  gives every pair that stands whole in it: read as empty, it put a session held to plan back on
+ *  what its shield allows, up to bypass, with nobody asked. */
 export declare function loadPermissionModes(dir: string): Promise<Map<string, string | null>>;
 /** Save a session's permission mode override (or clear it with null); serialized read-modify-write. */
 export declare function savePermissionMode(dir: string, sessionId: string, mode: string | null): Promise<void>;
@@ -238,9 +270,12 @@ export declare const SESSION_REPAIRS_FILE: (d: string) => string;
 export declare function loadSessionRepairs(dir: string): Promise<SessionRepairsFile>;
 /** Write the whole record; serialized behind the same chain as `recordRepair`. */
 export declare function saveSessionRepairs(dir: string, next: SessionRepairsFile): Promise<void>;
-/** Replace one session's entry: read, set, write, serialized so two heals cannot lose each
- *  other's verdict. */
+/** Replace one session's entry; see `recordRepairs`. */
 export declare function recordRepair(dir: string, id: string, record: SessionRepairRecord): Promise<void>;
+/** Replace the entries of `records`, keyed by session id: read, set, write, serialized so two heals
+ *  cannot lose each other's verdict. Each call reads and writes the whole record once, however many
+ *  entries it carries. */
+export declare function recordRepairs(dir: string, records: Record<string, SessionRepairRecord>): Promise<void>;
 /** Load the saved openers. A non-string or blank value is skipped, so a hand-edited file cannot put a
  *  card on screen with nothing in it. */
 export declare function loadStarters(dir: string): Promise<Map<string, string>>;
@@ -303,7 +338,9 @@ export declare function loadContextSizes(dir: string): Promise<Map<string, Works
 export declare function saveContextSizes(dir: string, cwd: string, sizes: Record<string, number> | undefined, at?: number): Promise<void>;
 /**
  * A replacer that masks the values of secret-looking environment variables (`*KEY`, `*TOKEN`,
- * `*SECRET`, `*PASSWORD`, `*CREDENTIAL`, eight characters or longer) as `[redacted:NAME]`.
+ * `*SECRET`, `*PASSWORD`, `*_PASS`, `*PASSPHRASE`, `*CREDENTIAL`, eight characters or longer) as
+ * `[redacted:NAME]`, and the password inside an address whatever the variable is called. One that is
+ * also a plain word (`isWordy`) is masked only as `:password@`: elsewhere it is likely just the word.
  * Built once per adapter from its own environment; the Claude CLI inherits that environment, so a
  * `cat .env` or an echoed header would otherwise land verbatim in the session log.
  */
@@ -335,7 +372,8 @@ export type WatchRecord = {
 export declare function loadWatches(dir: string): Promise<Map<string, WatchRecord>>;
 /** Record where a session's watch has read up to. Queued behind any save already pending for
  *  `dir`, so saves land in the order they were called; the returned promise settles when this one
- *  has been written. */
+ *  has been written. Not `async`: callers leave the promise alone, and the one an async function
+ *  makes would carry a failed save (a full disk) to nobody, which ends dsh. */
 export declare function saveWatch(dir: string, sessionId: string, record: WatchRecord): Promise<void>;
 /** The terminal mirror: whether the plugin copies exchanges from a terminal that picked this session
  *  up with `claude /resume` into the dsh session as they land. Off unless the owner turned it on,

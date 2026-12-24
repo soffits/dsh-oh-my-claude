@@ -9,7 +9,7 @@ import { UNHANDLED } from "./context.js";
 import type { RouteHandler } from "./context.js";
 import type { RouteCtx } from "../sessions.js";
 import { livingModelId } from "../model-ids.js";
-import { buildAddServer, isMcpName, scopeNeedsCwd } from "../mcp-add-remove.js";
+import { buildAddServer, isRemovableName, scopeNeedsCwd } from "../mcp-add-remove.js";
 import { errorText } from "../process.js";
 import {
   PERMISSION_MODES,
@@ -25,7 +25,7 @@ import type { NewSessionDefault } from "../state.js";
 import { EFFORTS_ALL } from "../adapter/catalog.js";
 import type { CustomModel } from "../adapter/config.js";
 import { parseCustomModels } from "../adapter/custom-models.js";
-import { serverText } from "../locale.js";
+import { scopeNeedsDirText, serverText } from "../locale.js";
 import { stringOf } from "../decode.js";
 import { parseLocaleTag, saveClientLocale } from "../client-locale.js";
 import { typedPrompt } from "../transcript.js";
@@ -207,7 +207,7 @@ export function controlsRoutes(ctx: RouteCtx): RouteHandler {
           : undefined;
 
       if (hostParam && !saved) {
-        return json(res, 404, { error: "no such box" });
+        return json(res, 404, { error: serverText("boxGone") });
       }
 
       if (hostParam === null && !sid) {
@@ -430,7 +430,7 @@ export function controlsRoutes(ctx: RouteCtx): RouteHandler {
       const text = body.text ?? "";
 
       if (text.length > 20_000) {
-        return json(res, 400, { error: "text too long" });
+        return json(res, 400, { error: serverText("starterLong", { max: "20,000" }) });
       }
 
       setStarter?.(sid, text);
@@ -664,7 +664,7 @@ export function controlsRoutes(ctx: RouteCtx): RouteHandler {
       } catch (error) {
         return json(res, 200, {
           ok: false,
-          error: `skill report failed: ${errorText(error)}`,
+          error: serverText("skillReportFailed", { error: errorText(error) }),
         });
       }
     }
@@ -763,7 +763,8 @@ export function controlsRoutes(ctx: RouteCtx): RouteHandler {
       return json(res, reply.ok ? 200 : 409, reply);
     }
 
-    // Add a server: `claude mcp add-json`, run in the session's own directory so a
+    // Add a server: `claude mcp add-json`, its JSON on stdin because env vars and headers hold
+    // tokens and a command line is open to every account on the computer. It is run in the session's own directory so a
     // `local` or `project` scope writes into the project on screen and nowhere else.
     if (req.method === "POST" && url.pathname === `${ROUTE_PREFIX}/mcp-servers/add`) {
       const body = await readBody(req);
@@ -781,18 +782,18 @@ export function controlsRoutes(ctx: RouteCtx): RouteHandler {
       }
 
       if (scopeNeedsCwd(built.scope) && cwd === null) {
-        return json(res, 400, {
-          error: `${built.scope} scope needs a session open in a directory`,
-        });
+        return json(res, 400, { error: scopeNeedsDirText(built.scope) });
       }
 
       const { box } = await targetOf(url, cwd);
 
       const result = await run(
         box.command || command || "claude",
-        ["mcp", "add-json", built.name, JSON.stringify(built.json), "-s", built.scope],
+        ["mcp", "add-json", built.name, "-", "-s", built.scope],
         cliEnvFor(box.configDir),
         cwd ?? undefined,
+        undefined,
+        JSON.stringify(built.json),
       );
 
       if (result.error) {
@@ -809,7 +810,7 @@ export function controlsRoutes(ctx: RouteCtx): RouteHandler {
     if (req.method === "POST" && url.pathname === `${ROUTE_PREFIX}/mcp-servers/remove`) {
       const body = await readBody(req);
 
-      if (!isMcpName(body.name)) {
+      if (!isRemovableName(body.name)) {
         return json(res, 400, { error: "name required" });
       }
 
@@ -821,7 +822,7 @@ export function controlsRoutes(ctx: RouteCtx): RouteHandler {
       }
 
       if (cwd === null) {
-        return json(res, 400, { error: "no session open in a directory" });
+        return json(res, 400, { error: serverText("noSessionDir") });
       }
 
       const { box } = await targetOf(url, cwd);
@@ -954,7 +955,7 @@ export function controlsRoutes(ctx: RouteCtx): RouteHandler {
       // this path.
       const recall = full && url.searchParams.get("recall") === "1";
       const { box, cwd: at } = await targetOf(url, cwd);
-      const dir = await projectDirAt(box, at);
+      const dir = await projectDirAt(box, at, [claudeIdOf(sid), sid]);
 
       // The owner, looked up by either id: a fresh session's recall passes the workspace's newest
       // transcript id, and the session behind that transcript has a log too.

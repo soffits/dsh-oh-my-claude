@@ -1,6 +1,6 @@
 // The boxes panel from the browser's side: the box rows, the login steps, the per-box settings editor,
 // and the JSON helpers the panel reads through.
-import { isNewer } from "../update.js";
+import { isNewer, updateRunEnd } from "../update.js";
 import { t, useLocale, activeLocale } from "./i18n.js";
 import { BOXES_EVENT, canBrowseDirs, OPEN_EVENT, RW_EVENT, SETTINGS_EVENT } from "./picker.js";
 import { SCOPE_LABELS, SETTINGS_SCOPES, isSettingsScope, overrideNote } from "./settings.js";
@@ -10,6 +10,9 @@ import { CopyCommand, installCommand } from "./copy-command.js";
 import { useViewRead } from "./view-read.js";
 import { ConfirmButton } from "./tune.js";
 import { boxProviderId } from "../accounts.js";
+import { BoxFolders } from "./box-folders.js";
+import type { FolderChange } from "./box-folders.js";
+import type { FolderRule } from "../box-folders.js";
 import { BoxColourSwatch, useBoxColours } from "./box-colour-swatch.js";
 import { THIS_BOX_PROVIDER } from "./box-colours.js";
 import type { ReactNode } from "react";
@@ -31,6 +34,7 @@ import {
   errorText,
   isJsonObject,
   parseJson,
+  shownError,
 } from "./shared.js";
 import type { ClientCtx, Json, JsonObject } from "./shared.js";
 
@@ -788,6 +792,7 @@ export function BoxRow({
   note,
   actions,
   swatch,
+  below,
   children,
 }: {
   testId: string;
@@ -806,6 +811,8 @@ export function BoxRow({
   note?: ReactNode;
   actions?: ReactNode;
   children?: ReactNode;
+  /** A part opened from the row, across its whole width under the text and the buttons. */
+  below?: ReactNode;
 }) {
   const dot = tone === "ok" ? T.ok : tone === "err" ? T.err : T.faint;
   // The actions sit centred on the two-line block (title, status), not hung from its top line; a
@@ -923,6 +930,7 @@ export function BoxRow({
           {actions}
         </div>
       )}
+      {below && <div style={{ flex: "1 0 100%", minWidth: 0 }}>{below}</div>}
     </div>
   );
 }
@@ -1116,8 +1124,22 @@ export function LoginSteps({
           </div>
         </>
       )}
-      {login.error && <div style={{ color: T.err, marginTop: 4 }}>{login.error}</div>}
+      {login.error && (
+        <div role="alert" style={{ color: T.err, marginTop: 4 }}>
+          {login.error}
+        </div>
+      )}
     </div>
+  );
+}
+
+/** The card's Refresh. Waits only for a check already under way: with no other box saved it still
+ *  reads this box again, which is what the "Claude Code is not installed" row asks for. */
+export function RefreshButton({ busy, onRefresh }: { busy: boolean; onRefresh: () => void }) {
+  return (
+    <button type="button" style={btn} disabled={busy} onClick={onRefresh}>
+      {busy ? t("main.boxes.checkingCap") : t("main.sessions.refresh")}
+    </button>
   );
 }
 
@@ -1202,6 +1224,8 @@ export function Boxes({ ctx, boxes, setBoxes, loaded, open, onToggle, accounts }
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  /** The box whose shared folders are open, by host; one at a time, like the login steps. */
+  const [foldersOf, setFoldersOf] = useState<string | null>(null);
   const [openSettingsUrl, setOpenSettingsUrl] = useState<string | null>(null);
   const [me, setMe] = useState<RuntimeStatus | null>(null);
   // Each box's colour, picked or automatic; the swatches show only once there are two boxes to
@@ -1354,15 +1378,20 @@ export function Boxes({ ctx, boxes, setBoxes, loaded, open, onToggle, accounts }
   const { login, setLogin, startLogin, submitLogin } = useLoginFlow(refresh);
   const dsh = useLoginFlow(refresh, DSH_LOGIN);
 
-  const logoutDsh = (target: string) => {
+  /** Signs Claude Code out on one box. The error line sits above every row, so it names the box. */
+  const signOut = (path: string, body: { url: string } | { host: string }, name: string) => {
+    /** Says which box is still signed in, and why. */
+    const refuse = (why: string) => setError(t("main.boxes.logOutFailed", { name, error: why }));
+
     setBusy(true);
-    fetch(`${ROUTE}/boxes/login/logout`, {
+    fetch(`${ROUTE}/${path}/login/logout`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ url: target }),
+      body: JSON.stringify(body),
     })
-      .then(() => refresh())
-      .catch((cause: unknown) => setError(errorText(cause)))
+      .then((r) => readJson<{ error?: string }>(r))
+      .then((b) => (b.error === undefined ? refresh() : refuse(shownError(b.error))))
+      .catch((cause: unknown) => refuse(errorText(cause)))
       .finally(() => setBusy(false));
   };
 
@@ -1370,7 +1399,7 @@ export function Boxes({ ctx, boxes, setBoxes, loaded, open, onToggle, accounts }
     if (!loaded) {
       setError(t("main.boxes.notRead"));
 
-      return Promise.resolve();
+      return Promise.resolve(false);
     }
 
     setBusy(true);
@@ -1382,13 +1411,21 @@ export function Boxes({ ctx, boxes, setBoxes, loaded, open, onToggle, accounts }
       body: JSON.stringify({ boxes: next }),
     })
       .then((r) => readJson<{ boxes?: Array<BoxData> }>(r))
-      .then((b) => setBoxes(b.boxes ?? []))
-      .catch((cause: unknown) => setError(errorText(cause)))
+      .then((b) => {
+        setBoxes(b.boxes ?? []);
+
+        return true;
+      })
+      .catch((cause: unknown) => {
+        setError(errorText(cause));
+
+        return false;
+      })
       .finally(() => setBusy(false));
   };
 
-  /** PUTs the SSH box list and shows what the server kept. Never rejects: a failure is the card's
-   *  error line. */
+  /** PUTs the SSH box list, shows what the server kept and says whether it was saved. Never rejects:
+   *  a failure is the card's error line. */
   const saveSsh = async (next: Array<SshBoxData>) => {
     setBusy(true);
     setError("");
@@ -1404,14 +1441,23 @@ export function Boxes({ ctx, boxes, setBoxes, loaded, open, onToggle, accounts }
 
       setSsh(b.boxes ?? []);
       window.dispatchEvent(new Event(BOXES_EVENT));
+
+      return true;
     } catch (error_) {
       setError(errorText(error_));
+
+      return false;
     } finally {
       setBusy(false);
     }
   };
 
-  const clear = () => setDraft({ name: "", url: "", token: "", host: "" });
+  /** Empties the add form after a save. A refused one keeps what was typed, to be put right. */
+  const clear = (ok: boolean) => {
+    if (ok) {
+      setDraft({ name: "", url: "", token: "", host: "" });
+    }
+  };
 
   const add = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1431,7 +1477,6 @@ export function Boxes({ ctx, boxes, setBoxes, loaded, open, onToggle, accounts }
         box.via = kind;
       }
 
-      // The draft clears either way; a refused save shows in the error line (saveSsh never rejects).
       void saveSsh([...ssh, box]).then(clear);
     } else {
       if (!draft.url.trim()) {
@@ -1449,16 +1494,26 @@ export function Boxes({ ctx, boxes, setBoxes, loaded, open, onToggle, accounts }
   const removeDsh = (url: string) => void saveDsh(boxes.filter((b) => b.url !== url));
   const removeSsh = (host: string) => void saveSsh(ssh.filter((b) => b.host !== host));
 
-  const logout = (host: string) => {
+  /** Sends one change to a box's shared folders; answers why it was refused, undefined once saved. */
+  const saveFolders = async (host: string, change: FolderChange) => {
     setBusy(true);
-    fetch(`${ROUTE}/ssh-boxes/login/logout`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ host }),
-    })
-      .then(() => refresh())
-      .catch((cause: unknown) => setError(errorText(cause)))
-      .finally(() => setBusy(false));
+
+    try {
+      await readJson(
+        await fetch(`${ROUTE}/box-folders`, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ host, ...change }),
+        }),
+      );
+      await loadSsh();
+
+      return undefined;
+    } catch (error_) {
+      return errorText(error_);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const removeRw = (path: string) => {
@@ -1522,9 +1577,7 @@ export function Boxes({ ctx, boxes, setBoxes, loaded, open, onToggle, accounts }
         open ? (
           <>
             <span style={{ ...meta, alignSelf: "center", marginRight: "auto" }}>{summary}</span>
-            <button type="button" style={btn} disabled={busy || total === 0} onClick={refresh}>
-              {busy ? t("main.boxes.checkingCap") : t("main.sessions.refresh")}
-            </button>
+            <RefreshButton busy={busy} onRefresh={refresh} />
           </>
         ) : null
       }
@@ -1594,7 +1647,7 @@ export function Boxes({ ctx, boxes, setBoxes, loaded, open, onToggle, accounts }
                   ariaLabel={t("main.boxes.logOutThisAria")}
                   style={btn}
                   disabled={busy}
-                  onAct={() => logout("")}
+                  onAct={() => signOut("ssh-boxes", { host: "" }, t("main.sessions.thisBox"))}
                 />
               )}
               {me.binary && (
@@ -1654,6 +1707,16 @@ export function Boxes({ ctx, boxes, setBoxes, loaded, open, onToggle, accounts }
           );
         }
 
+        const shared = b.folders?.length ?? 0;
+        const foldersOpen = foldersOf === b.host;
+        const foldersId = `dsh-oh-my-claude-folders-${boxProviderId(b.name)}`;
+
+        if (shared > 0) {
+          facts.push(
+            t(shared === 1 ? "boxFolders.countOne" : "boxFolders.countOther", { n: shared }),
+          );
+        }
+
         return (
           <BoxRow
             key={`ssh:${b.host}`}
@@ -1664,6 +1727,18 @@ export function Boxes({ ctx, boxes, setBoxes, loaded, open, onToggle, accounts }
             tone={!st ? "faint" : up && st.loggedIn ? "ok" : "err"}
             facts={facts}
             note={down ? st.reach?.hint.replaceAll("<host>", b.host) : undefined}
+            below={
+              foldersOpen && (
+                <BoxFolders
+                  id={foldersId}
+                  name={b.name}
+                  host={b.host}
+                  rules={b.folders ?? []}
+                  busy={busy}
+                  save={(change) => saveFolders(b.host, change)}
+                />
+              )
+            }
             actions={
               <>
                 {up && !st.loggedIn && login?.host !== b.host && (
@@ -1684,9 +1759,20 @@ export function Boxes({ ctx, boxes, setBoxes, loaded, open, onToggle, accounts }
                     ariaLabel={t("main.boxes.logOutBoxAria", { name: b.name })}
                     style={btn}
                     disabled={busy}
-                    onAct={() => logout(b.host)}
+                    onAct={() => signOut("ssh-boxes", { host: b.host }, b.name)}
                   />
                 )}
+                <button
+                  type="button"
+                  style={btn}
+                  aria-expanded={foldersOpen}
+                  aria-controls={foldersOpen ? foldersId : undefined}
+                  aria-label={t("boxFolders.buttonAria", { name: b.name })}
+                  data-omc-folders-toggle={b.host}
+                  onClick={() => setFoldersOf(foldersOpen ? null : b.host)}
+                >
+                  {t("boxFolders.button")}
+                </button>
                 {up && st.binary && (
                   <BoxUpdateButton host={b.host} label={b.name} disabled={busy} onDone={refresh} />
                 )}
@@ -1767,7 +1853,7 @@ export function Boxes({ ctx, boxes, setBoxes, loaded, open, onToggle, accounts }
                     ariaLabel={t("main.boxes.logOutBoxAria", { name: b.name })}
                     style={btn}
                     disabled={busy}
-                    onAct={() => logoutDsh(b.url)}
+                    onAct={() => signOut("boxes", { url: b.url }, b.name)}
                   />
                 )}
                 <button
@@ -2025,7 +2111,11 @@ export function Boxes({ ctx, boxes, setBoxes, loaded, open, onToggle, accounts }
                       {tsLogin?.busy ? t("main.boxes.asking") : t("main.boxes.connect")}
                     </button>
                   )}
-                  {tsLogin?.error && <span style={{ color: T.err }}>{tsLogin.error}</span>}
+                  {tsLogin?.error && (
+                    <span role="alert" style={{ color: T.err }}>
+                      {tsLogin.error}
+                    </span>
+                  )}
                 </>
               )}
             </div>
@@ -2154,6 +2244,8 @@ interface SshBoxData {
   host: string;
   /** How the host is reached when it is a tunnel address; the row's pill says so. */
   via?: "tailscale" | "wireguard";
+  /** Folders of this PC the box has under another path. */
+  folders?: Array<FolderRule>;
 }
 
 /** This node's tailnet, as `/tailscale/status` answers it (mirrors reach.ts's `TailscaleState`). */
@@ -2248,7 +2340,7 @@ interface BoxUpdateState {
   installed: string | null;
   latest?: string;
   busy: boolean;
-  log: Array<{ ok: boolean; to: string | null; note?: string }>;
+  log: Array<{ ok: boolean; to: string | null; note?: string; failed?: boolean }>;
 }
 
 /** The Update button on a Boxes row, beside Log out, for a box the server sees behind: the same
@@ -2287,6 +2379,14 @@ function BoxUpdateButton({
     let live = true;
     const startedAt = Date.now();
 
+    /** Ends the wait after 200 s, whether the box still says busy or stopped answering at all. */
+    const giveUpLate = () => {
+      if (live && Date.now() - startedAt > 200_000) {
+        setNote(t("main.update.noAnswer200"));
+        setPhase("failed");
+      }
+    };
+
     const tick = async () => {
       try {
         const s = await readJson<BoxUpdateState>(await fetch(url));
@@ -2296,10 +2396,7 @@ function BoxUpdateButton({
         }
 
         if (s.busy) {
-          if (Date.now() - startedAt > 200_000) {
-            setNote(t("main.update.noAnswer200"));
-            setPhase("failed");
-          }
+          giveUpLate();
 
           return;
         }
@@ -2307,13 +2404,14 @@ function BoxUpdateButton({
         const last = s.log.at(-1);
         setState(s);
         setNote(last?.note ?? "");
-        setPhase(!last ? "failed" : last.ok ? "done" : last.to !== null ? "declined" : "failed");
+        setPhase(updateRunEnd(last));
 
         if (last?.ok) {
           onDone();
         }
       } catch {
-        // a missed poll is retried on the next tick
+        // a missed poll is retried on the next tick, up to the same limit
+        giveUpLate();
       }
     };
 
@@ -2336,10 +2434,12 @@ function BoxUpdateButton({
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ run: true }),
-    }).catch((cause: unknown) => {
-      setNote(errorText(cause));
-      setPhase("failed");
-    });
+    })
+      .then((r) => readJson<BoxUpdateState>(r))
+      .catch((cause: unknown) => {
+        setNote(errorText(cause));
+        setPhase("failed");
+      });
   };
 
   const text =

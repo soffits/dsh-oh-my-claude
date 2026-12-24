@@ -14,6 +14,8 @@ import { fakePluginContext, fakePrep, stepSession, userTurn } from "../test-cont
 import { ClaudeCodeAdapter } from "./class.js";
 import { Config } from "./config.js";
 
+const promptId = "68c06be5-80a9-4409-b3a2-2441dc3bb368";
+
 const stateDir = mkdtempSync(join(tmpdir(), "omc-prompt-behind-turn-"));
 
 const tick = () =>
@@ -91,18 +93,16 @@ const done = (text: string) => ({
   assert.equal(proc.countStaleResults(), 0, "every turn ended and read");
 }
 
-{
-  // The restart case end to end: the CLI is mid-turn when the turn's prompt goes out.
+/** Sends "continue" to a CLI that is mid-turn and answers it with `frames`; returns what the step drew
+ *  and the process. */
+const promptMidTurn = async (sessionId: string, frames: ReadonlyArray<object>) => {
   const { proc, print } = liveProc((out) => {
-    const lines = [
-      done("I've been cut off"),
-      say("m2", "picking up where I was"),
-      done("picking up where I was"),
-    ];
-
-    for (const l of lines) {
-      out.write(`${JSON.stringify(l)}\n`);
+    for (const frame of frames) {
+      out.write(`${JSON.stringify(frame)}\n`);
     }
+
+    // A step still reading after the last frame ends here instead of hanging the test.
+    out.end();
   });
 
   await print(say("m1", "I've been cut off"));
@@ -119,7 +119,8 @@ const done = (text: string) => ({
   const a = new ClaudeCodeAdapter(ctx, Config({ resume: true }));
   a.stateDir = stateDir;
 
-  const prep = fakePrep({ input: "continue\n" });
+  const input = `${JSON.stringify({ type: "user", uuid: promptId, message: { role: "user", content: "continue" } })}\n`;
+  const prep = fakePrep({ input, promptId });
 
   // These stand in for acquiring the process and its side channels.
   a.acquire = async () => ({ prep, proc });
@@ -131,14 +132,51 @@ const done = (text: string) => ({
 
   const drawn: Array<string> = [];
 
-  for await (const chunk of a.stream(userTurn("child", "continue"))) {
+  for await (const chunk of a.stream(userTurn(sessionId, "continue"))) {
     drawn.push(JSON.stringify(chunk));
   }
 
-  const all = drawn.join("\n");
+  return { proc, all: drawn.join("\n") };
+};
+
+const life = (state: string) => ({ type: "command_lifecycle", command_uuid: promptId, state });
+
+const own = [say("m2", "picking up where I was"), done("picking up where I was")];
+
+// The restart case end to end: the CLI is mid-turn when the turn's prompt goes out. With the frames
+// that say where the prompt stands, and on a CLI that sends none.
+for (const [sessionId, frames] of [
+  ["child", [done("I've been cut off"), ...own]],
+  ["queued", [life("queued"), done("I've been cut off"), life("started"), ...own]],
+] as const) {
+  const { proc, all } = await promptMidTurn(sessionId, frames);
   assert.ok(all.includes("picking up where I was"), "the step draws the prompt's own reply");
   assert.equal(proc.queue.lines.length, 0, "nothing is left for a turn nobody reads");
   assert.equal(proc.countStaleResults(), 0, "and the CLI owes no result afterwards");
+  proc.kill();
+}
+
+{
+  // Claude took the prompt into the running turn: that turn's one result answers it.
+  const later = [say("m3", "a later turn"), done("a later turn")];
+
+  const { proc, all } = await promptMidTurn("folded", [
+    life("queued"),
+    life("started"),
+    ...own,
+    ...later,
+  ]);
+
+  assert.ok(all.includes("picking up where I was"));
+  assert.ok(!all.includes("a later turn"), "the step ends on the running turn's result");
+  proc.kill();
+}
+
+{
+  // A background subagent's frames come after the turn too, and open none.
+  const { proc, print } = liveProc(() => {});
+  await print({ ...say("m1", "nested"), parent_tool_use_id: "toolu_1" });
+  assert.equal(proc.countStaleResults(), 0, "a nested agent's output owes no result");
   proc.kill();
 }
 

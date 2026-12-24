@@ -2,7 +2,9 @@
 // The blocks are the chain's own, in its order; the dispatch in sessions.ts calls this group first.
 import { lateParts } from "./late-parts.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { open, readdir, stat } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
 import { hostname } from "node:os";
 import { basename, join } from "../host-path.js";
 import { UNHANDLED } from "./context.js";
@@ -10,9 +12,9 @@ import type { RouteHandler } from "./context.js";
 import type { Opened, RouteCtx, SearchHit } from "../sessions.js";
 import { serverText } from "../locale.js";
 import { errorText } from "../process.js";
-import { readAt } from "../remote-fs.js";
+import { isEnoent, readAt } from "../remote-fs.js";
 import { grepUtf8Env } from "../grep-locale.js";
-import { grepNeedle, queryWords, searchInRecords, searchRecords } from "../search.js";
+import { grepNeedle, queryWords, searchInRecords } from "../search.js";
 import type { SearchRecord } from "../search.js";
 import { listTranscripts, readTranscript, toMarkdown } from "../transcript.js";
 import { sessionPromptTurns, stringBytes, transcriptPromptTurns } from "../prompt-fold-cache.js";
@@ -23,6 +25,7 @@ import {
   markAbsent,
   saveSearchCacheSoon,
   searchCache,
+  searchRecordsAt,
 } from "../search-cache.js";
 import type { PromptTurn } from "../prompt-fold-cache.js";
 import { HISTORY_MAX_FILES, HISTORY_MAX_PROMPTS, foldHistory } from "../history.js";
@@ -31,6 +34,42 @@ import { sessionPrompts, turnPrompt } from "../recall-prompts.js";
 import type { TranscriptListItem } from "../transcript.js";
 import { moveAside, restoreBak } from "../session-repair.js";
 import { STATE_DIR, loadSessionRepairs, recordRepair, trace } from "../state.js";
+
+/** Answers with a file of this PC as it is on disk, a piece at a time: a 442 MB transcript read whole
+ *  took 2 GB and stopped every session for 3 s (2026-12-23). False, with nothing sent, when there is
+ *  no such file. Throws when it cannot be read, while the caller can still answer with an error. */
+async function streamFile(
+  res: ServerResponse,
+  path: string,
+  headers: Record<string, string>,
+): Promise<boolean> {
+  let file: FileHandle;
+
+  try {
+    file = await open(path);
+  } catch (error) {
+    if (isEnoent(error)) {
+      return false;
+    }
+
+    throw error;
+  }
+
+  try {
+    // Opening proves little (a folder opens too), so one byte is read before the headers go out.
+    await file.read(Buffer.alloc(1), 0, 1, 0);
+  } catch (error) {
+    await file.close();
+    throw error;
+  }
+
+  res.writeHead(200, headers);
+  // The headers are out, so a failure (the browser left, the disk gave up) can only cut the download
+  // short, which `pipeline` has done by closing both ends.
+  await pipeline(file.createReadStream({ start: 0 }), res).catch(() => {});
+
+  return true;
+}
 
 /** A transcript's user turns as history entries, each as `turnPrompt` reads it. */
 const turnsOf = (turns: ReadonlyArray<PromptTurn>): Array<HistoryEntry> => turns.map(turnPrompt);
@@ -291,14 +330,14 @@ export function transcriptsRoutes(c: RouteCtx): RouteHandler {
       const record = (await loadSessionRepairs(STATE_DIR)).logs[id];
 
       if (record === undefined || record.verdict !== "unknown") {
-        return json(res, 404, { error: "no refused log recorded for this session" });
+        return json(res, 404, { error: serverText("noRefusedLog") });
       }
 
       const header = (await sessionPersistence.list()).map(headerOf).find((h) => h.id === id);
       const cwd = header?.cwd;
 
       if (!cwd) {
-        return json(res, 404, { error: "dsh does not list this session" });
+        return json(res, 404, { error: serverText("sessionNotListed") });
       }
 
       const dirs = transcriptDirs(cwd);
@@ -377,7 +416,7 @@ export function transcriptsRoutes(c: RouteCtx): RouteHandler {
       const remote = Boolean(box.sshHost);
 
       if (scope !== "session" && remote) {
-        return json(res, 400, { error: "history runs on this box only" });
+        return json(res, 400, { error: serverText("historyLocalOnly") });
       }
 
       const fold = async () => {
@@ -408,7 +447,8 @@ export function transcriptsRoutes(c: RouteCtx): RouteHandler {
         // A session whose transcript is gone (moved aside by a repair, never written) still has
         // its log; only a session with neither falls through to the workspace's newest below.
         if (scope === "session" && sid) {
-          const own = await sessionPromptTurns(box, await projectDirAt(box, at), sid, claudeIdOf);
+          const dir = await projectDirAt(box, at, [claudeIdOf(sid), sid]);
+          const own = await sessionPromptTurns(box, dir, sid, claudeIdOf);
 
           prompts = await promptsOf(sid, own);
           files = own !== undefined || prompts.length > 0 ? 1 : 0;
@@ -437,18 +477,14 @@ export function transcriptsRoutes(c: RouteCtx): RouteHandler {
           );
 
           // The file alone: a subagent's own transcript holds no typed prompt, so the fan-out
-          // `readTranscript` does for them is skipped here.
-          const folds = await Promise.all(
-            newest.map(async (f) => {
-              const turns = await transcriptPromptTurns(box, f.path);
+          // `readTranscript` does for them is skipped here. One file at a time: the parsing is one
+          // thread's work either way, and 30 at once held every file's rows in memory together
+          // (1.3 GB against 0.8 for a workspace of 944 MB, 2026-12-22).
+          for (const f of newest) {
+            const turns = await transcriptPromptTurns(box, f.path);
 
-              return turns === undefined ? undefined : promptsOf(basename(f.path, ".jsonl"), turns);
-            }),
-          );
-
-          for (const entries of folds) {
-            if (entries !== undefined) {
-              prompts.push(...entries);
+            if (turns !== undefined) {
+              prompts.push(...(await promptsOf(basename(f.path, ".jsonl"), turns)));
               files += 1;
             }
           }
@@ -490,11 +526,11 @@ export function transcriptsRoutes(c: RouteCtx): RouteHandler {
       // project directories and never reads `cwd`, so refusing it because the panel's
       // workspace filter happens to name a remote one blocks a search that would work.
       if (scope === "workspace" && workspaceAt(cwd) !== undefined) {
-        return json(res, 400, { error: "search runs on this box only" });
+        return json(res, 400, { error: serverText("searchLocalOnly") });
       }
 
       if (searching) {
-        return json(res, 429, { error: "a search is already running" });
+        return json(res, 429, { error: serverText("searchRunning") });
       }
 
       searching = true;
@@ -652,13 +688,11 @@ export function transcriptsRoutes(c: RouteCtx): RouteHandler {
 
         for (const file of files.slice(0, SEARCH_MAX_FILES)) {
           const item = meta.get(file);
-          const text = await readFile(file, "utf8").catch(() => "");
+          const records = await searchRecordsAt(file);
 
-          if (!text || item === undefined) {
+          if (records === undefined || item === undefined) {
             continue;
           }
-
-          const records = searchRecords(text);
 
           searchCache.set(
             file,
@@ -708,27 +742,35 @@ export function transcriptsRoutes(c: RouteCtx): RouteHandler {
       const { box, cwd: at } = await targetOf(url, cwd);
 
       const dirs = box.sshHost
-        ? [join(await projectDirAt(box, at), `${id}.jsonl`)]
+        ? [join(await projectDirAt(box, at, [id]), `${id}.jsonl`)]
         : transcriptDirs(at).map((d) => join(d, `${id}.jsonl`));
 
-      for (const path of dirs) {
-        const read = await readAt(box, path);
+      const headers = {
+        "content-type": "application/x-ndjson; charset=utf-8",
+        "content-disposition": `attachment; filename="${id}.jsonl"`,
+        "cache-control": "no-store",
+      };
 
-        if (read === null) {
+      for (const path of dirs) {
+        if (!box.sshHost) {
+          if (await streamFile(res, path, headers)) {
+            return;
+          }
+
           continue;
         }
 
-        res.writeHead(200, {
-          "content-type": "application/x-ndjson; charset=utf-8",
-          "content-disposition": `attachment; filename="${id}.jsonl"`,
-          "cache-control": "no-store",
-        });
-        res.end(read.text);
+        const read = await readAt(box, path);
 
-        return;
+        if (read !== null) {
+          res.writeHead(200, headers);
+          res.end(read.text);
+
+          return;
+        }
       }
 
-      return json(res, 404, { error: "transcript not found" });
+      return json(res, 404, { error: serverText("transcriptNotFound") });
     }
 
     // Same lookup as /transcript, answered as one Markdown document for reading or sharing
@@ -745,7 +787,7 @@ export function transcriptsRoutes(c: RouteCtx): RouteHandler {
       const { box, cwd: at } = await targetOf(url, cwd);
 
       const dirs = box.sshHost
-        ? [join(await projectDirAt(box, at), `${id}.jsonl`)]
+        ? [join(await projectDirAt(box, at, [id]), `${id}.jsonl`)]
         : transcriptDirs(at).map((d) => join(d, `${id}.jsonl`));
 
       try {
@@ -770,7 +812,7 @@ export function transcriptsRoutes(c: RouteCtx): RouteHandler {
         return json(res, 502, { error: errorText(error) });
       }
 
-      return json(res, 404, { error: "transcript not found" });
+      return json(res, 404, { error: serverText("transcriptNotFound") });
     }
 
     return UNHANDLED;

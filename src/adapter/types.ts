@@ -279,6 +279,9 @@ export interface PermissionModeInfo {
   /** The next turn respawns the running process in `mode`: a Bypass pick the process cannot take
    *  live, because it was not launched in bypass. False with no process. */
   respawns: boolean;
+  /** Set while the mode is in force and the disk has not taken it: the text that says so. Not an
+   *  `error`, which reads as a pick that did not count. */
+  unsaved?: string;
 }
 
 export interface PermissionModeReply extends PermissionModeInfo {
@@ -366,4 +369,7 @@ export function registryKey(providerId: string, sessionId: string): string {
 
 /** The part of a Claude process the control channel touches (`control`, `retarget`): its spec and
  *  key, the control_response listener, and stdin. A check can hand in a bridge with just these. */
-export type ControlledProcess = Pick<ClaudeProcess, "spec" | "key" | "controlListener" | "write">;
+export type ControlledProcess = Pick<
+  ClaudeProcess,
+  "spec" | "key" | "controlListener" | "write" | "liveMode" | "askedMode"
+>;

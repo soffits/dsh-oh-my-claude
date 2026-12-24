@@ -1,7 +1,6 @@
 import type { PluginContext } from "./dsh.js";
 import { ADAPTER_CURRENT } from "./dsh.js";
 export { markBusy, takeInterrupted } from "./state.js";
-export { forkTranscriptText } from "./transcript.js";
 export { Translator, type TranslatorBlock, type FallbackRecord, type ToolResultMeta, } from "./translator.js";
 import type { Config } from "./adapter/config.js";
 export { boxFor, Config, isOrphanedStandIn, localConfig, remoteCwdFor, remoteWorkspaceFor, setRemoteWorkspaces, } from "./adapter/config.js";
@@ -11,7 +10,7 @@ export { asideAnswerText, selectionContext } from "./adapter/asides.js";
 export { claudeSessionId, projectDirName } from "./adapter/transcript-watch.js";
 export { attachmentNotes, attachmentsOf, buildPrompt, clientTimeZone, contextSizes, contextSourceOf, type LooseMessage, relayFileHandles, selectTurns, TOOL_TEXT_CAP, steerKey, withoutNativeInstructions, } from "./adapter/prompt.js";
 export { accessModeOf, approvalsDisabled, buildArgs, buildInput, commandNames, denyCliFlag, dshToolsGuidance, type ExecLike, forgetCliProbe, mcpToolsByServer, NATIVE_TOOL_MAP, permissionModeFor, defaultModesFor, probeCli, renameTitle, supports, unknownFlagIn, usesStdin, } from "./adapter/cli.js";
-export { afterLastAssistant, diffContext, dropSent, finishReason, forgetSteers, hasPendingTodo, type IdleTarget, interruptOnAbort, isLoginFailure, isOwnSource, isStaleResume, killAfterGrace, LIMIT_TEXT, type LiveTurn, nativeToolRows, noteInterrupt, noticeSource, OUTCOME_MESSAGE, OWN_SOURCE_KIND, RECONNECT_TEXT, relayBlocks, resolvedAgent, RESTART_TEXT, type ResultFrame, type SideQuestion, sideQuestionsIn, stepContextFor, typedStepContext, forkPoint, toolResultFor, type TurnRecord, type TurnsReply, type UltracodeState, ultracodeStatus, userPromptCount, WAKE_TEXT, finishedTasksText, wakeOnlyTurn, hasPendingInput, wantedUltracode, } from "./adapter/turn.js";
+export { afterLastAssistant, diffContext, dropSent, finishReason, forgetSteers, hasPendingTodo, type IdleTarget, interruptOnAbort, isLoginFailure, isOwnSource, isStaleResume, killAfterGrace, LIMIT_TEXT, THROTTLE_TEXT, type LiveTurn, nativeToolRows, noteInterrupt, noticeSource, OUTCOME_MESSAGE, OWN_SOURCE_KIND, RECONNECT_TEXT, relayBlocks, resolvedAgent, RESTART_TEXT, type ResultFrame, type SideQuestion, sideQuestionsIn, stepContextFor, typedStepContext, forkPoint, toolResultFor, type TurnRecord, type TurnsReply, type UltracodeState, ultracodeStatus, userPromptCount, WAKE_TEXT, finishedTasksText, wakeOnlyTurn, hasPendingInput, wantedUltracode, } from "./adapter/turn.js";
 export { ClaudeCodeAdapter } from "./adapter/class.js";
 /** Plugin name identifier. */
 export declare const name = "dsh-oh-my-claude";

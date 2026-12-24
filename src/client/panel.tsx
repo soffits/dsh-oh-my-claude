@@ -10,6 +10,7 @@ import {
   T,
   isOwnedActive,
   useActiveClaude,
+  useLow,
   useNarrow,
   useDismiss,
   PANEL_ACCENT,
@@ -20,6 +21,7 @@ import { Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
 import { Spark } from "./spark.js";
 import { TuneBody } from "./tune.js";
 import { easeMs, markHint, readHints, useFitAbove, useHeightEase } from "./panel/shared.js";
+import { useKeepFocus } from "./keep-focus.js";
 import { RestoreBody, panelOpenTab, useTranscripts } from "./panel/restore.js";
 import { MemoryBody } from "./panel/memory.js";
 import { InstructionsBody } from "./panel/instructions.js";
@@ -62,6 +64,7 @@ export function OhMyClaudeControl({ sessionId, ctx }: RestoreButtonProps) {
   const rootRef = useRef<HTMLSpanElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const narrow = useNarrow();
+  const low = useLow();
   const [tab, setTab] = useState(lastTab);
   // A blank session with transcripts to restore: the panel opens on Restore, and the very first
   // time on this box the disc pulses a few times. The default tab needs no memory; the pulse is
@@ -69,7 +72,7 @@ export function OhMyClaudeControl({ sessionId, ctx }: RestoreButtonProps) {
   // update. The disc carried a dot here until #264 (@chopstick1009): it read as an unread-message
   // mark on what is a feature menu, and it came back in every new session for the same transcripts.
   const entry = ctx.sessions.list.getSnapshot()?.byId[sessionId];
-  const transcripts = useTranscripts(entry?.blank === false ? undefined : entry?.cwd);
+  const { list: transcripts } = useTranscripts(entry?.blank === false ? undefined : entry?.cwd);
   const restorable = (transcripts ?? []).filter((s) => !isOwnedActive(s)).length;
   // Still on its way for this workspace: the open-click treats that as restorable, see panelOpenTab.
   const transcriptsUnknown = transcripts === undefined;
@@ -135,7 +138,14 @@ export function OhMyClaudeControl({ sessionId, ctx }: RestoreButtonProps) {
   // A phone gets up to 640 px, which is all the room above the composer on an 844 px screen: its
   // tab strip takes three 44 px rows, and under the 400 px desktop cap the body kept about 300.
   const maxHeight = useFitAbove(panelRef, narrow ? 640 : 400, open);
+  // The strip scrolls on a low screen: the tab the panel opens on can be past its edge.
+  useEffect(() => {
+    if (open && low) {
+      document.getElementById(`omc-tab-${tab}`)?.scrollIntoView({ block: "nearest" });
+    }
+  }, [open, low, tab]);
   useHeightEase(panelRef, open);
+  useKeepFocus(panelRef, open);
 
   // dsh's chat width handles sit at the edges of the conversation column, outside this panel's
   // box, so a panel above them still leaves them hoverable and the column resizes under an open
@@ -158,15 +168,6 @@ export function OhMyClaudeControl({ sessionId, ctx }: RestoreButtonProps) {
     if (open) {
       ensurePanelStyle(); // hover, focus and active rules for everything inside; idempotent
     }
-
-    // One frame after mount, so the browser has a closed style to transition away from.
-    const frame = open ? requestAnimationFrame(() => setShown(true)) : undefined;
-
-    return () => {
-      if (frame !== undefined) {
-        cancelAnimationFrame(frame);
-      }
-    };
   }, [open]);
   // False when an outside click closed the panel: that click already moved focus where the person
   // wanted it, and pulling it back to the trigger lit up the trigger's tooltip.
@@ -182,7 +183,10 @@ export function OhMyClaudeControl({ sessionId, ctx }: RestoreButtonProps) {
   const openPanel = useCallback(() => {
     clearTimeout(closeTimer.current);
     setOpen(true);
-    setShown(false);
+    // One frame after mount, so the browser has a closed style to transition away from. Asked for
+    // here and not in an effect on `open`: a panel reopened while it is up or still fading out
+    // (the test gate's Rewind button) does not change `open`, and stayed on the page unseen.
+    requestAnimationFrame(() => setShown(true));
   }, []);
 
   useEffect(() => () => clearTimeout(closeTimer.current), []);
@@ -274,7 +278,9 @@ export function OhMyClaudeControl({ sessionId, ctx }: RestoreButtonProps) {
         position: "absolute",
         left: 0,
         right: 0,
-        bottom: "calc(100% + 4px)",
+        // On a low screen it covers the text field too, down to the row of buttons that holds its own:
+        // above the composer two lines of a tab were left.
+        bottom: low ? 52 : "calc(100% + 4px)",
         maxHeight,
         zIndex: 100,
         background: `var(--dsw-specific-menu, ${T.card})`,
@@ -548,8 +554,10 @@ export function OhMyClaudeControl({ sessionId, ctx }: RestoreButtonProps) {
                 paddingTop: 4,
                 gap: narrow ? 0 : 2,
                 // Wrap rather than scroll sideways: a strip that scrolls hides the tab that did not
-                // fit, and the panel is anchored to its bottom edge, so a second row grows upward.
-                flexWrap: "wrap",
+                // fit, and the panel is anchored to its bottom edge, so a second row grows upward. A
+                // low screen has no room for one.
+                flexWrap: low ? "nowrap" : "wrap",
+                overflowX: low ? "auto" : undefined,
                 rowGap: 4,
               }}
             >

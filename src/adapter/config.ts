@@ -7,7 +7,9 @@ import z from "@deepseek-ai/schemastery";
 import { resolveCommand } from "../process.js";
 import { STATE_DIR } from "../state.js";
 import { versionOf } from "../report.js";
-import type { RemoteWorkspace } from "../sessions.js";
+import { folderOn } from "../box-folders.js";
+import type { FolderRule } from "../box-folders.js";
+import type { RemoteWorkspace, SshBox } from "../sessions.js";
 
 // dsh's own version for the bug report, read off the package this plugin is loaded beside.
 // Unknown when the plugin runs from a checkout without dsh's tree in reach.
@@ -37,6 +39,11 @@ let remoteWorkspacesKnown = false;
 /** Where every remote workspace's stand-in folder lives. */
 const STAND_INS = join(STATE_DIR, "remote-workspaces");
 
+/** Whether `path` lies under `dir`. `dir` says whose separator to use: a box's paths, and this PC's
+ *  outside Windows, start with `/`; a Windows PC's do not. */
+export const isBelow = (path: string, dir: string): boolean =>
+  path.startsWith(`${dir}${dir.startsWith("/") ? "/" : "\\"}`);
+
 /**
  * Whether `cwd` is the stand-in of a remote workspace that no longer exists. Removing a box, or
  * deleting the workspace, drops its row and its stand-in folder, but dsh keeps the sessions and
@@ -45,11 +52,29 @@ const STAND_INS = join(STATE_DIR, "remote-workspaces");
  * 2026-09-17), and on an ssh box's own provider it would have run in the far `$HOME` instead.
  */
 export const isOrphanedStandIn = (cwd: string): boolean =>
-  remoteWorkspacesKnown && cwd.startsWith(`${STAND_INS}/`) && remoteWorkspaceFor(cwd) === undefined;
+  remoteWorkspacesKnown && isBelow(cwd, STAND_INS) && remoteWorkspaceFor(cwd) === undefined;
 
-/** The real remote path for a placeholder workspace on `host`, or `cwd` unchanged. */
+/** The folder rules of every saved SSH box, by host. Set with the box mounts, at boot and on each
+ *  save, so a rule applies to the next Claude started there without a dsh restart. */
+let folderRules = new Map<string, ReadonlyArray<FolderRule>>();
+
+/** Replace the folder rules with those of `boxes`. */
+export function setFolderRules(boxes: ReadonlyArray<SshBox>): void {
+  folderRules = new Map(boxes.map((b) => [b.host, b.folders ?? []]));
+}
+
+/** Where a folder rule puts `cwd` on `host`; undefined when no rule of that box covers it. */
+export const mappedFolder = (host: string, cwd: string): string | undefined =>
+  folderOn(folderRules.get(host) ?? [], cwd);
+
+/** The folder on `host` a session in `cwd` belongs in: a placeholder workspace's real path, else
+ *  what the box's folder rules say, else `cwd` unchanged. */
 export function remoteCwdFor(host: string, cwd: string): string {
-  return remoteWorkspaces.find((w) => w.host === host && w.path === cwd)?.remoteCwd ?? cwd;
+  return (
+    remoteWorkspaces.find((w) => w.host === host && w.path === cwd)?.remoteCwd ??
+    mappedFolder(host, cwd) ??
+    cwd
+  );
 }
 
 /** The box a turn runs on: this instance's own host when it has one, else the box a remote-workspace
@@ -232,8 +257,13 @@ export const Config = z.object({
     .number()
     .step(1)
     .min(1)
-    .description("--max-turns cap per request; unset = CLI default"),
-  maxBudgetUsd: z.number().min(0).description("--max-budget-usd per request; unset = no cap"),
+    .description("--max-turns: the most model turns one message may take; unset = CLI default"),
+  maxBudgetUsd: z
+    .number()
+    .min(0)
+    .description(
+      "--max-budget-usd: the most one Claude process may spend, added up over its messages; unset or 0 = no cap",
+    ),
   titleModel: z
     .string()
     .default("haiku")
@@ -263,7 +293,7 @@ export const Config = z.object({
     .min(1000)
     .default(1_800_000)
     .description(
-      "Kill the child when no stream event arrives for this long (a running tool emits nothing until it ends)",
+      "Kill the child when no stream event arrives for this long; twice as long while a tool runs, and never while a dialog waits for you",
     ),
   toolTextLimit: z
     .number()
@@ -335,7 +365,7 @@ export const Config = z.object({
     .boolean()
     .default(true)
     .description(
-      "Mask values of env vars named *KEY, *TOKEN, *SECRET, *PASSWORD or *CREDENTIAL in Claude's tool results before they reach dsh",
+      "Mask values of env vars named *KEY, *TOKEN, *SECRET, *PASSWORD, *_PASS, *PASSPHRASE or *CREDENTIAL, and passwords inside addresses, in Claude's tool results before they reach dsh",
     ),
   persistTodos: z
     .boolean()
@@ -416,20 +446,24 @@ export const Config = z.object({
     .boolean()
     .default(true)
     .description(
-      "Continue the turns a dsh restart cut off: nudge sessions that were mid-turn and wake reattached Claude processes. Turn it off when another plugin (dsh-restart-resume) continues every cut turn from dsh's session log; this plugin then only reattaches the processes, and the other plugin's notice opens the turn that shows what Claude did meanwhile.",
+      "Continue the turns a dsh restart cut off: nudge sessions that were mid-turn, tell them which dsh jobs the restart ended, and wake reattached Claude processes. Turn it off when another plugin (dsh-restart-resume) continues every cut turn from dsh's session log; this plugin then only reattaches the processes, and the other plugin's notice opens the turn that shows what Claude did meanwhile.",
     ),
   processIdleMs: z
     .number()
     .step(1)
     .min(10_000)
     .default(30 * 60 * 1000)
-    .description("Kill a session's idle Claude Code process after this long without a turn"),
+    .description(
+      "Kill a session's idle Claude Code process after this long with no turn and no output from Claude. A finished subagent goes by Settings → Oh My Claude → Finished subagents",
+    ),
   maxProcesses: z
     .number()
     .step(1)
     .min(1)
     .default(4)
-    .description("Cap on live Claude Code processes; the longest-idle one is evicted first"),
+    .description(
+      "How many live Claude Code processes to keep; above it the longest-idle one is ended, never one in the middle of a turn",
+    ),
   configDir: z
     .string()
     .default("")

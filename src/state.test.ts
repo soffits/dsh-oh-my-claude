@@ -234,11 +234,33 @@ await rm(turnsDir, { recursive: true, force: true });
 // Limit waits: set two, forget one, reload; concurrent saves serialize.
 assert.deepEqual(await loadLimitWaits(dir), new Map());
 
-await Promise.all([saveLimitWait(dir, "s1", 1000), saveLimitWait(dir, "s2", 2000)]);
+await Promise.all([
+  saveLimitWait(dir, "s1", { at: 1000 }),
+  saveLimitWait(dir, "s2", { at: 2000, since: 0, early: 0, blind: false, throttled: 0 }),
+]);
 
 await saveLimitWait(dir, "s1", undefined);
 
-assert.deepEqual(await loadLimitWaits(dir), new Map([["s2", 2000]]));
+assert.deepEqual(await loadLimitWaits(dir), new Map([["s2", { at: 2000 }]]));
+
+// A plain time stays a number, as older versions wrote and read it; what a look needs is kept too.
+assert.deepEqual(JSON.parse(await readFile(join(dir, "limit-waits.json"), "utf8")), { s2: 2000 });
+
+const fullWait = { at: 3000, since: 9, early: 2, model: "m", blind: false, throttled: 0 };
+
+await saveLimitWait(dir, "s3", fullWait);
+
+assert.deepEqual(
+  await loadLimitWaits(dir),
+  new Map<string, object>([
+    ["s2", { at: 2000 }],
+    ["s3", fullWait],
+  ]),
+);
+
+await writeFile(join(dir, "limit-waits.json"), '{"a":null,"b":{"seen":true},"c":"9","d":5}');
+
+assert.deepEqual(await loadLimitWaits(dir), new Map([["d", { at: 5 }]]));
 
 console.log("limit-waits ok");
 
@@ -452,6 +474,33 @@ assert.equal(
     1,
     "a good file is not copied",
   );
+}
+
+// So is one its reader could not take: JSON of another shape, or a file it may not read.
+{
+  const { chmod, readdir: rd, writeFile: wf, readFile: rf } = await import("node:fs/promises");
+  const isList = (v: unknown) => Array.isArray(v);
+  const other = join(wsDir, "shape.json");
+  await wf(other, '{"boxes": ["one"]}');
+  await writeJson(other, ["two"], { fits: isList });
+  const kept = (await rd(wsDir)).filter((f) => f.startsWith("shape.json.corrupt-"));
+  assert.equal(kept.length, 1, "a shape the reader refuses is set aside");
+  assert.equal(await rf(join(wsDir, kept[0]!), "utf8"), '{"boxes": ["one"]}');
+  await writeJson(other, ["three"], { fits: isList });
+  assert.equal((await rd(wsDir)).filter((f) => f.startsWith("shape.json.corrupt-")).length, 1);
+
+  // Root reads anything, and Windows has no such mode.
+  if (process.getuid && process.getuid() !== 0) {
+    const locked = join(wsDir, "locked.json");
+    await wf(locked, '{"a": 1}');
+    await chmod(locked, 0o000);
+    await writeJson(locked, { b: 2 });
+    const [aside] = (await rd(wsDir)).filter((f) => f.startsWith("locked.json.corrupt-"));
+    assert.ok(aside, "a file that cannot be read is set aside");
+    await chmod(join(wsDir, aside), 0o600);
+    assert.equal(await rf(join(wsDir, aside), "utf8"), '{"a": 1}');
+    assert.deepEqual(JSON.parse(await rf(locked, "utf8")), { b: 2 }, "and the write still lands");
+  }
 }
 
 console.log("workspace models ok");
@@ -792,4 +841,28 @@ console.log("state.test: ok");
   }
 
   console.log("turn totals ok");
+}
+
+{
+  // Cut in the middle, or with a hand edit's typo, the file still holds back the sessions it names.
+  const dir = tempDir("omc-modes-");
+  const file = PERMISSION_MODES_FILE(dir);
+
+  for (const text of ['{"a":"plan","b":"default","c":"acce', '{"a":"plan","b":"default",}']) {
+    await writeFile(file, text);
+    assert.deepEqual(
+      [...(await loadPermissionModes(dir))],
+      [
+        ["a", "plan"],
+        ["b", "default"],
+      ],
+    );
+  }
+
+  await savePermissionMode(dir, "d", "plan");
+  assert.equal((await loadPermissionModes(dir)).get("a"), "plan", "kept by the next save too");
+  await writeFile(file, "");
+  assert.equal((await loadPermissionModes(dir)).size, 0);
+  await rm(dir, { recursive: true, force: true });
+  console.log("damaged permission modes ok");
 }
