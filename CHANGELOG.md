@@ -15,6 +15,7 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ### Fixed
 
+- A session running a model the installed Claude Code does not know yet no longer removes the update hint from that model and its newer siblings. The CLI lists the id it was given as "Custom model", and that row counted as part of its lineup; it is now marked like the others.
 - A model the installed Claude Code drops from its lineup, but the Models API still serves, stays in the picker. It used to leave the list, so a session on it was moved to a newer model of the same family: by this plugin when it was opened, and by other plugins that switch a session off an unlisted model.
 - A remembered or open session model is only respelled (the `[1m]` suffix, a date stamp). One with no listed spelling is no longer swapped for another model of its family.
 - A subagent's `compact` call could hang its turn for hours when a message was waiting for Claude, as after a dsh restart. The compaction started before Claude had taken in the last tool results, so those were refused, the waiting message ran first, and the tools it called were never answered. The compaction now starts once Claude has the results and the message, and a tool called while any compaction runs is run by the MCP bridge.

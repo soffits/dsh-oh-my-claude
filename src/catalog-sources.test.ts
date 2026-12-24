@@ -75,6 +75,37 @@ const row = (id: string): CliModel => ({
   assert.equal(merged.find((m) => m.id === "claude-old-1")?.description, undefined, "unmarked");
 }
 
+// A session started on a full id the CLI has never heard of comes back as an extra "Custom model"
+// row. That is no proof the CLI knows the model: it and its newer siblings are marked for an update.
+{
+  const base = [
+    modelFromApi({ id: "claude-opus-5-5", created_at: "2026-09-01T00:00:00Z" }),
+    modelFromApi({ id: "claude-opus-5-6", created_at: "2026-12-01T00:00:00Z" }),
+    modelFromApi({ id: "claude-sonnet-5-6", created_at: "2026-11-01T00:00:00Z" }),
+  ];
+
+  const merged = mergeCatalog(
+    [
+      { value: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus", efforts: [] },
+      { ...row("claude-opus-5-6"), description: "Custom model" },
+    ],
+    base,
+  );
+
+  const byId = new Map(merged.map((m) => [m.id, m]));
+  assert.match(
+    byId.get("claude-sonnet-5-6")?.description ?? "",
+    /update/i,
+    "the sibling is marked",
+  );
+  assert.match(byId.get("claude-opus-5-6")?.description ?? "", /update/i, "the custom row too");
+  assert.equal(
+    byId.get("claude-opus-5-5")?.description,
+    undefined,
+    "the CLI's own row is unmarked",
+  );
+}
+
 // The CLI moves its Opus row on to a new model while the API still serves the one before.
 {
   const base = [
