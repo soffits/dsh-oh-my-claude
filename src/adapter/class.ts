@@ -6931,7 +6931,17 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     // 2026-09-05, from a throw in the nudged turn). Leave the busy file alone so a later healthy
     // boot still resumes, and do not nudge now.
     if (!this.config.resumeAfterRestart) {
+      await this.pickingUp;
       const left = await takeInterrupted(path);
+
+      for (const id of left) {
+        const proc = this.processes.get(registryKey(this.providerId, id));
+
+        if (this.foreignSessions.has(id) || proc?.busy || proc?.cutTurn) {
+          await markBusy(id, true, path);
+        }
+      }
+
       await trace(
         log,
         `boot: restart resume is another plugin's (resumeAfterRestart off); left ${JSON.stringify(left)}`,
@@ -7761,8 +7771,14 @@ export class ClaudeCodeAdapter extends LlmAdapter {
    *  also fires on the replay, but before dsh's agent is up, and does not retry. Anything else it
    *  queued is read by the next turn. `interrupted` is read before the boot resume clears the file. */
   reattachWake(proc: ClaudeProcess, sessionId: string, interrupted: ReadonlySet<string>): void {
+    const cut = interrupted.has(sessionId);
+
+    if (cut) {
+      proc.cutTurn = true;
+    }
+
     if (!this.config.resumeAfterRestart) {
-      // Whether the session's turn was cut is the restart resumer's call, read from dsh's log. A
+      // Whether to continue a cut turn is the restart resumer's call, read from dsh's log. A
       // reply Claude finishes meanwhile must not open a turn of its own: that turn would show the
       // reply and end, and the resumer would then see a session that moved on. It waits in the
       // queue for the turn the resumer's notice opens.
@@ -7775,8 +7791,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       return;
     }
 
-    if (interrupted.has(sessionId)) {
-      proc.cutTurn = true;
+    if (cut) {
       proc.turnOpen = true;
 
       const drained = proc.unheard
