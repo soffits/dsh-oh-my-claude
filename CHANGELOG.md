@@ -15,6 +15,10 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 ### Changed
 
 - The second opinion sends every changed file and the prompt as they are. The filter for text that looks like a secret, new in 1.8.2 for tracked files and prompts, is left out here.
+- The page does far less work while Claude writes, most of all on a phone. The browser skips the finished parts of a long conversation that are off screen, and the running line moves without redrawing the page 60 times a second. On a stand-in for a slow phone, Send in a long conversation came back in 0.7 s instead of 1.2 s.
+- The Oh My Claude panel, its tabs, its search field, the cost dialog and the prompt history's search answer faster in a long conversation, and the Settings card shows its first screen before the rest is drawn.
+- A tab in the background sends no requests of its own while nothing happens, and coming back to the page after the phone slept reconnects at once with about half the requests.
+- Claude waits for background jobs and subagents with one call that ends at the first result, instead of several waits that ran one after another.
 
 ### Fixed
 
@@ -27,6 +31,15 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 - The log no longer warns once per session about an unhandled `command_lifecycle` event: Claude Code now sends it around slash commands, and there is nothing to show for it.
 - With `resumeAfterRestart: false`, a Claude that outlived a dsh restart no longer gets the cut turn's prompt a second time when another plugin continues that turn.
 - With `resumeAfterRestart: false` a session is not told which dsh background jobs a restart lost: the plugin that continues cut turns names them.
+- After a dsh restart, running sessions keep their dsh tools. Claude Code used to take dsh's answer during a slow start for a sign-in request, give up after five tries and lose the tools for a minute or more. Its calls now wait until dsh is ready.
+- A subagent on a smaller model reports back with dsh's own message tool. It could pick a tool of Claude Code's with nearly the same name, which cannot reach its parent, and the report was lost.
+- A message no longer waits for Anthropic's model list when the list is due for a refresh.
+- On a slow connection the context ring no longer shows the figure of the session you just left.
+- An open session is no longer asked for its context use every time another session works.
+- A page left open over a dsh restart shows the stored turn costs, corrected ones included, without waiting for the next turn.
+- The cost dialog no longer covers the open sidebar on a phone, and stays with the message box when an approval takes its place, instead of jumping to the top of the screen.
+- With the Claude look's status row switched off, a running turn shows dsh's own status line. The row was blank before.
+- With terminal sync on, closing a session frees its memory again. A closed session also no longer stays in memory while its Claude waits to be stopped.
 
 ## [1.8.2] - 2026-12-24
 
