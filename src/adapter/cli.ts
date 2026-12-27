@@ -424,8 +424,11 @@ export function dshToolsGuidance(
   // the hour dsh allows: Claude's prompt cache lasts one hour, and a full wait outlived it.
   if (byName.has("wait_agent")) {
     out.push(
-      `To wait for jobs or children, call \`${bridgedName("wait_agent")}\` with \`timeout_ms: 3000000\`:`,
-      "the first notice ends it, and a job's notice usually holds its output. Never sleep or poll",
+      "When a person is in the chat and only jobs or children are left to wait for, answer and end",
+      "your turn: the notice starts the next one, and until the turn ends the person may see no reply.",
+      "Where the turn must not end before the result (a subagent, a scheduled job), call",
+      `\`${bridgedName("wait_agent")}\` with \`timeout_ms: 3000000\`: the first notice ends it,`,
+      "and a job's notice usually holds its output. Never sleep or poll",
       byName.has("job_output")
         ? `for them, nor wait on several with \`${bridgedName("job_output")}\`, which runs one wait at a time.`
         : "for them.",

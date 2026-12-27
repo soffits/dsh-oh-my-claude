@@ -130,7 +130,14 @@ assert.ok(!mixed.includes("send_message"), "not offered, so not named");
 // Waiting goes to the tool that ends at the first notice; job_output is named only when offered.
 const waiting = dshToolsGuidance([...bash, schema("wait_agent")]);
 
-assert.ok(waiting.includes("To wait for jobs or children, call `mcp__dsh__wait_agent` with"));
+// A turn held open by a wait leaves the person in the chat without an answer.
+assert.ok(waiting.includes("answer and end your turn"));
+
+assert.ok(
+  waiting.includes(
+    "must not end before the result (a subagent, a scheduled job), call `mcp__dsh__wait_agent`",
+  ),
+);
 
 const asked = Number(/timeout_ms: (\d+)/.exec(waiting)?.[1]);
 

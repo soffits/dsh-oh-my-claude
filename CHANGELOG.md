@@ -22,6 +22,7 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 - The Oh My Claude panel, its tabs, its search field, the cost dialog and the prompt history's search answer faster in a long conversation, and the Settings card shows its first screen before the rest is drawn.
 - A tab in the background sends no requests of its own while nothing happens, and coming back to the page after the phone slept reconnects at once with about half the requests.
 - Claude waits for background jobs and subagents with one call that ends at the first result, instead of several waits that ran one after another.
+- In a chat with a person, Claude ends its turn once only background work is left, and the finish notice starts the next one. It used to hold the turn open for up to 50 minutes, and a chat app that delivers only finished turns showed nothing until then. Subagents and scheduled jobs still wait inside the turn.
 
 ### Fixed
 
