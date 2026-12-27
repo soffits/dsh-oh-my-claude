@@ -46,6 +46,30 @@ assert.equal(retainBudget(policies, { ...opus, model: "claude-haiku-4-5" }, 200_
 
 assert.equal(retainBudget({ retainTokens: 0 }, opus, 1_000_000), 0, "zero switches it off");
 
+// dsh 0.4 resolves `retainTail`: on, the tail is sized as before; off, by the quote pair.
+const quoting = { retainTail: false, retainRatio: 0.16, quoteRatio: 0.16, quoteTokens: 32_768 };
+
+assert.equal(retainBudget(quoting, opus, 1_000_000), 32_768, "the absolute cap");
+
+assert.equal(retainBudget(quoting, opus, 100_000), 16_000, "the share of a small window");
+
+assert.equal(retainBudget({ ...quoting, quoteTokens: 0 }, opus, 1_000_000), 0, "no quote, no tail");
+
+assert.equal(retainBudget({ ...quoting, retainTail: true }, opus, 1_000_000), 160_000);
+
+assert.equal(
+  retainBudget(
+    {
+      ...quoting,
+      modelPolicies: [{ ...opus, retainTail: true, retainRatio: 0.08 }],
+    },
+    opus,
+    1_000_000,
+  ),
+  80_000,
+  "a model's own retainTail wins",
+);
+
 // estimateTokens: CJK costs about a token a character, ASCII about a quarter.
 assert.equal(estimateTokens("abcdefgh"), 2);
 

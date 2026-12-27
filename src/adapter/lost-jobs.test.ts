@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { asSessionId } from "../dsh.js";
-import type { SessionEvent } from "../dsh.js";
+import type { JobRegistry, JobView, SessionEvent } from "../dsh.js";
 import type { Message } from "@deepseek-ai/dsh-llm";
 import { fakeAgent, fakePluginContext, fakeSession } from "../test-context.js";
 import { ClaudeCodeAdapter } from "./class.js";
@@ -309,6 +309,80 @@ assert.equal(parked.length, 1);
 forgetJobs(dir, "s", ["bash-before"]);
 
 adapter.config.resumeAfterRestart = true;
+
+// dsh 0.4 marks a shell job its tool still waits on. That one is written down only once it moves to
+// the background.
+{
+  const heard: Array<(event: { type: string; job?: JobView }) => void> = [];
+  let shell: JobView = { id: "bash-fg", label: "run bash-fg", owner: "s", attached: true };
+  let hears: (...args: Array<unknown>) => void = () => assert.fail("no session/event listener");
+
+  const jobs: JobRegistry = {
+    get: (id) => (id === shell.id ? shell : assert.fail(`no job ${id}`)),
+    events: {
+      subscribe: (_filter, listener) => {
+        heard.push(listener);
+
+        return () => {};
+      },
+    },
+  };
+
+  const base = fakePluginContext({
+    services: { jobs },
+    on: (event: string, listener: (...args: Array<unknown>) => void) => {
+      if (event === "session/event") {
+        hears = listener;
+      }
+    },
+  });
+
+  const on04 = new ClaudeCodeAdapter(
+    {
+      ...base,
+      jobs,
+      inject: (deps, cb) => {
+        if (deps[0] === "jobs") {
+          cb({ ...base, jobs });
+        }
+      },
+    },
+    Config({}),
+  );
+
+  on04.stateDir = dir;
+  on04.sessionProvider = () => "claude-code";
+
+  const registered = (jobId: string) =>
+    hears(session, { type: "job/registered", data: { jobId, owner: "s", label: `run ${jobId}` } });
+
+  registered("bash-fg");
+  registered("bash-bg");
+  assert.deepEqual(
+    readJobs(dir).s?.map((job) => job.id),
+    ["bash-bg"],
+    "a waited-on call is no background job, one dsh does not know counts as one",
+  );
+
+  for (const listener of heard) {
+    listener({ type: "progress", job: shell });
+  }
+
+  assert.equal(readJobs(dir).s?.length, 1, "only the move counts");
+
+  // dsh clears the mark before it says so.
+  shell = { id: shell.id, label: shell.label, owner: "s" };
+
+  for (const listener of heard) {
+    listener({ type: "detached", job: shell });
+  }
+
+  assert.deepEqual(
+    readJobs(dir).s?.map((job) => job.id),
+    ["bash-bg", "bash-fg"],
+  );
+  forgetJobs(dir, "s", ["bash-bg", "bash-fg"]);
+}
 
 // A day later nobody is told, and the entry goes.
 noteJob(dir, "s", "bash-old", "x");

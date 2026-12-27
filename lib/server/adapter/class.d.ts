@@ -1721,6 +1721,9 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     /** Keep the list of a session's running dsh jobs (`lost-jobs.ts`) in step with dsh's log. A job
      *  dsh ends because it closes the session stays on it: nobody is told of that one. */
     private followJob;
+    /** Whether a dsh tool still waits on this job. dsh 0.3 does not say, so there it is false, as it
+     *  is for a job dsh does not hold. */
+    private jobAttached;
     /** How long dsh has to outlive a job a signal ended before that job counts as reported. */
     killedJobMs: number;
     /** Cross off a job a signal ended, unless its session is closing: then it stays to be told. */

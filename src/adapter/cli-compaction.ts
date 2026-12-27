@@ -69,6 +69,8 @@ export type ThresholdSettings = {
   readonly auto?: boolean;
   readonly thresholdRatio?: number;
   readonly headroomTokens?: number;
+  /** dsh 0.4 resolves this to a boolean; 0.3 has no such key. */
+  readonly retainTail?: boolean;
   readonly modelPolicies?: ReadonlyArray<{
     readonly provider: string;
     readonly model: string;
@@ -80,7 +82,7 @@ export type ThresholdSettings = {
 /**
  * Where Claude Code should compact on its own, as a percentage of the window: dsh's own threshold
  * for the route, resolved the way `dsh-compaction-basic` does (`min(window × ratio, window −
- * headroom − output reservation)`). dsh asks for its compaction between steps, and a Claude Code
+ * headroom − output reservation)` on dsh 0.3; 0.4 leaves the reservation out). dsh asks for its compaction between steps, and a Claude Code
  * mid-turn can only refuse, so without this a turn that crosses dsh's threshold runs on to the
  * CLI's own (about 97% of the window) and every step pays for a context dsh meant to cut. Set to
  * dsh's threshold, the CLI compacts at the same point inside the turn, and a dsh request that
@@ -113,7 +115,8 @@ export function cliCompactPct(
     return undefined;
   }
 
-  const threshold = Math.min(window * ratio, window - headroom - Math.max(0, reserved));
+  const deducted = settings.retainTail === undefined ? Math.max(0, reserved) : 0;
+  const threshold = Math.min(window * ratio, window - headroom - deducted);
 
   if (threshold <= 0) {
     return undefined;

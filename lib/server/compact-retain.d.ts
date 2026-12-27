@@ -11,6 +11,10 @@ export type RetentionSettings = NonNullable<CompactionService["config"]>;
  * policy's `retainTokens` or `retainRatio` first, then the global pair, then the 16% default. A
  * ratio is of the whole window; dsh takes it of the window less its own output reservation, which
  * this route does not have, since Claude Code picks its own output cap. Zero with no window.
+ *
+ * dsh 0.4 keeps that tail only under `retainTail`. Otherwise it quotes the newest messages inside
+ * its checkpoint, up to the smaller of `quoteRatio` of the window and `quoteTokens`; a Claude
+ * session keeps that much word for word instead.
  */
 export declare function retainBudget(settings: RetentionSettings | undefined, route: {
     provider: string;

@@ -5,7 +5,7 @@ import type { AdapterRegistrationHandle, ContentBlock, DirectoryRegistrationHand
 import type { LocaleSettingsReader } from "./locale.js";
 /** Mirrors: @deepseek-ai/dsh-skill `SkillInvocationSource` and its `MessageSourceMap` entry: the
  *  source dsh's own skill injection writes, which the chat draws folded. */
-declare module "@deepseek-ai/dsh-llm" {
+declare module "@deepseek-ai/dsh-llm/types" {
     interface MessageSourceMap {
         "skill-invocation": {
             readonly kind: "skill-invocation";
@@ -553,6 +553,27 @@ export interface SessionWriteHandle {
     flush(): Promise<void>;
     close(): Promise<void>;
 }
+/** Mirrors: @deepseek-ai/dsh-jobs `JobView`, the fields the lost-job list reads. */
+export interface JobView {
+    readonly id: string;
+    readonly label: string;
+    readonly owner?: string;
+    /** A shell call its tool is still waiting on: a job too, but no background one. dsh 0.3 has no
+     *  such mark. */
+    readonly attached?: boolean;
+}
+/** Mirrors: @deepseek-ai/dsh-jobs `JobRegistry`, narrowed. `get` throws for a job it does not hold. */
+export interface JobRegistry {
+    get(id: string, caller?: SessionId): JobView;
+    readonly events: {
+        subscribe(filter: {
+            readonly owners: "all";
+        }, listener: (event: {
+            readonly type: string;
+            readonly job?: JobView;
+        }) => void): () => void;
+    };
+}
 /** The optional services `PluginContext.get` looks up by name, each as dsh provides it. */
 export interface OptionalServices {
     commands: NonNullable<PluginContext["commands"]>;
@@ -604,6 +625,7 @@ export interface OptionalServices {
     /** Mirrors: @deepseek-ai/dsh-session-query `SessionQueryEngine.observeSession`, narrowed to the
      *  header and events a wake reads. Works for a session dsh has not loaded, without loading it. */
     sessionQuery: SessionQueryReader;
+    jobs: JobRegistry;
     /** Mirrors: @deepseek-ai/dsh-subagent `SubagentRuntime.sendMessage`. The one way to reach a
      *  subagent's session that dsh does not hold live: through its exact live parent. */
     subagents: SubagentMessenger;
@@ -782,6 +804,7 @@ export interface PluginContext {
         readImage: (ref: ImageAttachmentRef, signal?: AbortSignal) => Promise<StoredImageAttachment>;
     };
     tools?: DshToolsRegistry;
+    jobs?: JobRegistry;
     sessionController?: SessionController;
     sessionPersistence?: SessionPersistence;
     webServer?: WebServer;
@@ -813,6 +836,11 @@ export interface CompactionService {
         readonly headroomTokens?: number;
         readonly retainRatio?: number;
         readonly retainTokens?: number;
+        /** dsh 0.4: false quotes the newest messages in the checkpoint, sized by the quote pair,
+         *  instead of keeping a tail. Always set in 0.4's resolved settings, never in 0.3's. */
+        readonly retainTail?: boolean;
+        readonly quoteRatio?: number;
+        readonly quoteTokens?: number;
         readonly modelPolicies?: ReadonlyArray<{
             readonly provider: string;
             readonly model: string;
@@ -820,6 +848,9 @@ export interface CompactionService {
             readonly headroomTokens?: number;
             readonly retainRatio?: number;
             readonly retainTokens?: number;
+            readonly retainTail?: boolean;
+            readonly quoteRatio?: number;
+            readonly quoteTokens?: number;
         }>;
     };
     compactNow(agent: Agent, signal: AbortSignal, sourceCommandId?: string): Promise<{

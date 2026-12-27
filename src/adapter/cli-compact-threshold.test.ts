@@ -26,6 +26,13 @@ assert.equal(
   "a small window: headroom and the output reservation decide",
 );
 
+// dsh 0.4 resolves `retainTail` and no longer deducts the output reservation.
+const on04 = { thresholdRatio: 0.9, headroomTokens: 32_768, retainTail: false };
+
+assert.equal(cliCompactPct(on04, route, 200_000, 32_000), 83.6, "window less headroom");
+
+assert.equal(cliCompactPct(on04, route, 1_000_000, 128_000), 90);
+
 assert.equal(cliCompactPct({ thresholdRatio: 0.333 }, route, 1_000_000), 33.3);
 
 assert.equal(
