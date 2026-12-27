@@ -26,8 +26,8 @@ export const PLAN_REFUSAL =
  *   modify the runtime".
  * - `user_terminal_list`, `user_terminal_read` (dsh 0.2.2-rc.2, read in its source 2026-11-11): list
  *   and read the screen of a terminal the user runs in the side panel; both descriptions say "Runs nothing".
- * - `list_host` (dsh 0.3.0-rc.1, read in its source 2026-12-14): lists the configured hosts and
- *   their display names.
+ * - `list_host` (dsh 0.3.0-rc.1, read in its source 2026-12-14; gone from 0.4): lists the
+ *   configured hosts and their display names.
  * Refused although they write no files:
  * - `enter_worktree`, `exit_worktree`: move the session to another directory.
  * - `todo_write`, `present`, `create_goal`, `update_goal`: change dsh's session state; Claude's

@@ -1110,6 +1110,20 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       { global: true },
     );
 
+    // dsh logs a shell call as a job from its start, and 0.4 says here when it moves to the
+    // background: from then on it is one a restart loses (`followJob`).
+    ctx.inject?.(["jobs"], (host) => {
+      host.jobs?.events.subscribe({ owners: "all" }, ({ type, job }) => {
+        if (type === "detached" && job?.owner !== undefined) {
+          this.followJob(job.owner, "job/registered", {
+            jobId: job.id,
+            owner: job.owner,
+            label: job.label,
+          });
+        }
+      });
+    });
+
     // Steers: dsh only delivers them at step boundaries, and a Claude turn has none of its own.
     // Forward them to Claude's stdin as they arrive; the CLI injects them at its next tool call.
     // Everything dsh splices mid-step goes the same way, whoever sent it: a typed steer, a child's
@@ -8130,7 +8144,13 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       if (type === "job/registered") {
         // Another provider's session is not this plugin's to write to, and with `resumeAfterRestart`
         // off the plugin that continues cut turns names the jobs they lost.
-        if (this.config.resumeAfterRestart && this.sessionProvider(sessionId) === this.providerId) {
+        // A shell call its tool still waits on goes down with the turn, whose notice
+        // covers it; one that outlives the tool is written down as it detaches.
+        if (
+          this.config.resumeAfterRestart &&
+          this.sessionProvider(sessionId) === this.providerId &&
+          !this.jobAttached(sessionId, id)
+        ) {
           noteJob(this.stateDir, sessionId, id, stringOf(data.label) ?? "");
         }
 
@@ -8146,6 +8166,16 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       }
     } catch (error) {
       this.log("warn", `job ${id} of ${sessionId} not written down: ${errorText(error)}`);
+    }
+  }
+
+  /** Whether a dsh tool still waits on this job. dsh 0.3 does not say, so there it is false, as it
+   *  is for a job dsh does not hold. */
+  private jobAttached(sessionId: string, id: string): boolean {
+    try {
+      return this.ctx.get("jobs")?.get(id, asSessionId(sessionId)).attached === true;
+    } catch {
+      return false;
     }
   }
 
