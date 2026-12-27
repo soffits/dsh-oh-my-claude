@@ -11,6 +11,9 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 - `subagentCompactNow` (off by default): a subagent's own `compact` call compacts at its next step. The CLI is interrupted once it has the step's tool results, runs `/compact` with the kept text, and the same turn carries on from the summary.
 - After every compaction the model gets the open items of its task list back, word for word and once, on Claude and on other routes, in subagents too. Finished items are left out, and a list with nothing open adds nothing. Until now the list survived only as far as the summary happened to mention it.
 - A compaction summary of a Claude session names the skills loaded so far and says to load them again before continuing their work. A skill's text is summarized away with the other tool results, and the model carried on without its rules.
+- A `resumeAfterRestart` key, on by default. Off, the plugin only reattaches Claude after a dsh restart and leaves cut turns alone, for a dsh where another plugin, such as dsh's session-auto-resume bundle, already continues cut turns. Thanks to @soffits (#455).
+- Claude's background commands and subagents now show in dsh's Session panel, under "Tasks in Claude". While one runs, the panel's button at the top of the chat shows Claude's mark and how many are running, so you see it without opening anything. Each row has Stop, and a click on a row opens the Tasks tab for its output.
+- **Use dsh's instruction files**, a switch in Settings → Oh My Claude, off by default. On, Claude reads `~/.dsh/AGENTS.md` and the workspace's `AGENTS.md` and `CLAUDE.md`, like the other models in dsh, instead of loading its own `CLAUDE.md` files. Claude's saved memory keeps working. Thanks to @magalz (#456, #457).
 
 ### Changed
 

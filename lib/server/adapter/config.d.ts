@@ -82,8 +82,8 @@ export type Config = {
     compactTailCap: number;
     debug: boolean;
     approvals: boolean;
-    processIdleMs: number;
     resumeAfterRestart: boolean;
+    processIdleMs: number;
     maxProcesses: number;
     providerId: string;
     providerName: string;

@@ -66,6 +66,7 @@ import { CONTEXT_SIZE_KEYS, contextDrops } from "../context-sources.js";
 import type { ContextSizes, ContextSource } from "../context-sources.js";
 import {
   accountIdentity,
+  autoMemoryDirAt,
   cliEnvFor,
   forgetIdentity,
   readHints,
@@ -87,9 +88,12 @@ import type { LimitHost, LimitOutcome } from "./limit-waits.js";
 import { MCP_PATH } from "../mcp.js";
 import type { McpBridge } from "../mcp.js";
 import { KEY_ENV } from "../mcp-config.js";
+import { CLAUDE_MDS_OFF, dshRules, usesDshInstructions } from "./instruction-files.js";
 import { ISOLATED_ENV, engineConfigFor, engineDigest } from "./isolate.js";
 import { engineOverlay, presetOfSession } from "./engine-mode.js";
-import { promptArgsFor } from "./prompt-file.js";
+import { memoryIndexBlock, readMemoryIndex } from "./memory-index.js";
+import type { MemoryIndexRead } from "./memory-index.js";
+import { argsForLog, promptArgsFor } from "./prompt-file.js";
 import {
   ClaudeProcess,
   allowResult,
@@ -382,6 +386,7 @@ import type {
   PermissionModeState,
   PermissionReadoutReply,
   RewindReply,
+  PromptOptions,
   SessionOptions,
   SkillDoctorReply,
   SteerCardState,
@@ -770,6 +775,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   /** On the instance that mounts the bridge: settles once `mcp` is set or the mount failed. */
   mcpMounting?: Promise<unknown>;
   warnedNoSeam = false;
+  /** Folders whose auto-memory index was already reported unreadable, so it logs once each. */
+  memoryWarned = new Set<string>();
   /** Set once a session read has thrown, so the line lands one time and not per routed message. */
   warnedNoSessionRead = false;
   loggedVersion = false;
@@ -2747,10 +2754,39 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     }
   }
 
+  /** The workspace's auto-memory index as prompt text, which Claude Code stops loading together with
+   *  its instruction files. Undefined when there is none or the person turned auto memory off. A
+   *  read that fails is logged once per folder and the turn goes on without the index. */
+  private async memoryIndexFor(
+    cwd: string,
+    settingsAt: string | undefined,
+    settings: SettingsEnv,
+  ): Promise<string | undefined> {
+    try {
+      const dir = await autoMemoryDirAt(this.claudeHome, cwd, settingsAt ?? null, settings.env);
+      const read: MemoryIndexRead = dir === undefined ? { ok: false } : await readMemoryIndex(dir);
+
+      if (read.ok && dir !== undefined) {
+        return memoryIndexBlock(join(dir, "MEMORY.md"), read.text);
+      }
+
+      if (!read.ok && read.problem !== undefined) {
+        throw new Error(read.problem);
+      }
+    } catch (error) {
+      if (!this.memoryWarned.has(cwd)) {
+        this.memoryWarned.add(cwd);
+        this.log("warn", `auto-memory index for ${cwd} not used: ${errorText(error)}`);
+      }
+    }
+
+    return undefined;
+  }
+
   /** Everything one turn needs: spawn args + spec for the long-lived process, and the stdin line for this turn. */
   // SAFETY: options shape from dsh LlmAdapter.generate() contract
   async prepare(
-    options: GenerateOptions<string>,
+    options: PromptOptions,
     { forceFresh = false }: { forceFresh?: boolean } = {},
   ): Promise<TurnPrep> {
     // Title/compaction one-shots run from a scratch dir so their transcripts never show up in a
@@ -2833,7 +2869,6 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     // One small file read per turn, next to a process spawn. No cache: the Settings card writes
     // this file, and a stale set is a switch that visibly does nothing. One file for every mount.
     const hints = await readHints(join(STATE_DIR, "hints.json"));
-    const drops = contextDrops(hints);
     // Asked of the base URL the CLI will really use, which settings.json can set over the head of
     // dsh's own environment: with a router there and a forwarding proxy exported, the exported
     // one's answer would tell the CLI its router is Anthropic.
@@ -2847,6 +2882,15 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     // its flags nor the CLAUDE.md copy apply there. Mixed, a box's CLI read its CLAUDE.md while
     // dsh's copy was kept as well.
     const engineConfig = engineConfigFor(cfg, targetHost);
+
+    // Claude Code's own instruction files by default, or dsh's with the Settings switch on.
+    const onDshFiles = usesDshInstructions(hints, {
+      targetHost,
+      purpose: options.purpose,
+      isolate: engineConfig.isolate,
+    });
+
+    const drops = contextDrops(hints, onDshFiles);
 
     // An untrusted folder's spawn loads the user's settings only (`buildArgs`), so what this turn
     // runs with is read the same way: no address, key or window from the folder's own files. A
@@ -2905,15 +2949,47 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     const dshMode = cfg.systemPrompt === "dsh" && !options.purpose;
     // Under `systemPrompt: dsh` the prompt dsh wrote replaces Claude Code's (`buildArgs`).
     const dshSystem = dshMode ? dshSystemPrompt(options.messages, options.system) : undefined;
-    const copies = this.copiesFor(options.sessionId, engineConfig, targetHost !== undefined);
+
+    // With Claude Code loading none of its own files, dsh's copy of a CLAUDE.md is not a duplicate.
+    const copies = this.copiesFor(
+      options.sessionId,
+      engineConfig,
+      targetHost !== undefined,
+      onDshFiles,
+    );
+
+    const rules = onDshFiles ? (options.rules ?? dshRules(options.messages)) : undefined;
+
+    const files = onDshFiles
+      ? [rules, await this.memoryIndexFor(cwd, settingsAt, settings)]
+          .filter((part) => part !== undefined)
+          .join("\n\n")
+      : "";
+
     // No transcript to resume: dsh's log becomes one, so the CLI resumes the conversation as turns
     // and only the new turn goes as the prompt. Every earlier reply then counts, whichever route
     // wrote it, so the prompt starts after the last of them.
     let seeded = false;
 
+    // A conversation Claude has not started yet gets every instruction message so far in its system
+    // prompt, so neither the prompt nor the rebuilt transcript repeats them. One that comes later
+    // stays in its turn: dsh may write the first of them then (a file made since, a compaction), and
+    // a running Claude keeps the system prompt it started with.
+    const running =
+      options.sessionId !== undefined &&
+      this.processes.get(registryKey(this.providerId, options.sessionId))?.alive === true;
+
+    const told: ReadonlySet<ContextSource> =
+      rules !== undefined &&
+      !running &&
+      !session?.resuming &&
+      supports(cli.flags, "--append-system-prompt")
+        ? new Set([...drops, "instructions"])
+        : drops;
+
     if (session && !session.resuming && !targetHost) {
       seeded = await this.seedTranscript(options.messages ?? [], cwd, session.id, cli.version, {
-        drops,
+        drops: told,
         copies,
         developer: dshMode,
         cap: cfg.replayToolTextLimit,
@@ -2939,7 +3015,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       ),
     );
 
-    let prompt = buildPrompt(turns, drops, cfg.replayToolTextLimit, copies);
+    let prompt = buildPrompt(turns, told, cfg.replayToolTextLimit, copies);
 
     // A turn on a box reads that box's disk, so what was attached here follows it there.
     if (targetHost) {
@@ -3084,6 +3160,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       mcp: mcpBridge,
       dshSystem,
       compactPct,
+      files,
       testGate,
       mcpAllow,
       untrusted,
@@ -3119,6 +3196,13 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     // Its environment is fixed at spawn, so isolate rides on the spec the spawner reads.
     if (engineConfig.isolate) {
       spec.isolate = true;
+    }
+
+    // The same for the variable that turns Claude Code's own files off: the switch replaces the
+    // process on the session's next turn. The files' text does not key one, so an edit or a file
+    // dsh finds later never ends a running Claude.
+    if (onDshFiles) {
+      spec.instructionEnv = CLAUDE_MDS_OFF;
     }
 
     // The hook list is fixed at spawn too: a gate switched on or off replaces the process on the
@@ -3330,11 +3414,12 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     sessionId: string | undefined,
     cfg: Pick<Config, "isolate" | "verbatimPrompts">,
     onBox: boolean,
+    onDshFiles = false,
   ): NativeCopies {
     const own = sessionId ? this.sessionCommands.get(sessionId) : undefined;
 
     return {
-      claudeMd: !cfg.isolate,
+      claudeMd: !cfg.isolate && !onDshFiles,
       skills: !cfg.verbatimPrompts && (own ?? (!onBox && !cfg.isolate)),
     };
   }
@@ -5259,6 +5344,25 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     if (gained > 0) {
       this.taskTokens.set(sessionId, (this.taskTokens.get(sessionId) ?? 0) + gained);
     }
+
+    // A token count alone comes with every step of a subagent; the page reads it with the next
+    // change that shows.
+    if (patch.status !== undefined || patch.backgrounded !== undefined || patch.waiting === true) {
+      this.publishTasks(sessionId);
+    }
+  }
+
+  /** The session's task list to the pages that have it open, for dsh's Session panel. Read from the
+   *  mount that owns the session, so an old account's process ending does not send its empty list
+   *  over work the session runs on another one. */
+  private publishTasks(sessionId: string): void {
+    if (hub.watched(sessionId)) {
+      hub.publish({
+        kind: "live-tasks",
+        session: sessionId,
+        data: { tasks: this.ownerFor(sessionId).liveTasksFor(sessionId) },
+      });
+    }
   }
 
   /** Tokens the session's background tasks and subagents used while this dsh ran, ended rows the
@@ -5442,6 +5546,10 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     const now = Date.now();
     const names = stopLiveTasks(this.sessionTasks.get(sessionId), now, before);
 
+    if (names.length > 0) {
+      this.publishTasks(sessionId);
+    }
+
     if (names.length === 0 || byPerson) {
       return;
     }
@@ -5478,6 +5586,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       this.processes.delete(key);
       this.publishProcesses();
       this.sessionTasks.delete(sessionId);
+      this.publishTasks(sessionId);
       // A dead process has no waiting steers; the card clears now, not at the fallback.
       this.publishAsides(sessionId);
     }
@@ -5732,6 +5841,11 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     out.push(
       { kind: "live-turn", session: sessionId, data: this.liveTurnReply(sessionId) },
       { kind: "asides", session: sessionId, data: this.asidesReply(sessionId) },
+      {
+        kind: "live-tasks",
+        session: sessionId,
+        data: { tasks: this.ownerFor(sessionId).liveTasksFor(sessionId) },
+      },
       { kind: "second-opinion", session: sessionId, data: opinions.reply(sessionId) },
       { kind: "idle", session: sessionId, data: this.idleReply(sessionId) },
       { kind: "turns", session: sessionId, data: this.turnsReply(sessionId) },
@@ -6947,13 +7061,12 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   async resumeInterrupted(path = join(this.stateDir, "busy.json")) {
     const log = join(dirname(path), "resume.log"); // beside the busy file, so tests stay in tmp
 
-    // Backoff: a boot within a minute of the previous one is a crash loop (14 in a row on
-    // 2026-09-05, from a throw in the nudged turn). Leave the busy file alone so a later healthy
-    // boot still resumes, and do not nudge now.
     if (!this.config.resumeAfterRestart) {
       await this.pickingUp;
+      await this.busyAtBoot(); // read before the file is cleared: `restoreWaitingIn` asks next
       const left = await takeInterrupted(path);
 
+      // A session still running or cut keeps its mark, so a second restart finds it.
       for (const id of left) {
         const proc = this.processes.get(registryKey(this.providerId, id));
 
@@ -6962,14 +7075,14 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         }
       }
 
-      await trace(
-        log,
-        `boot: restart resume is another plugin's (resumeAfterRestart off); left ${JSON.stringify(left)}`,
-      );
+      await trace(log, `boot: resumeAfterRestart off; left ${JSON.stringify(left)}`);
 
       return [];
     }
 
+    // Backoff: a boot within a minute of the previous one is a crash loop (14 in a row on
+    // 2026-09-05, from a throw in the nudged turn). Leave the busy file alone so a later healthy
+    // boot still resumes, and do not nudge now.
     const since = await noteBoot(join(dirname(path), "boot.json"));
 
     if (since !== undefined && since < ClaudeCodeAdapter.BOOT_BACKOFF_MS) {
@@ -7042,15 +7155,19 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   }
 
   /**
-   * What this instance adds to a local Claude's environment: its config dir when it has one, and
-   * this box's panel login as CLAUDE_CODE_OAUTH_TOKEN for the default instance. A second instance
-   * keeps its own login, which is what a second instance is for.
+   * What this instance adds to a local Claude's environment: its config dir when it has one, this
+   * box's panel login as CLAUDE_CODE_OAUTH_TOKEN for the default instance (a second instance keeps
+   * its own login, which is what a second instance is for), isolate's set when the spec says so,
+   * and the variable that turns its own instruction files off. `instructionEnv` comes off the spec like
+   * `isolate`: the environment is fixed at spawn, so the caller reads the decision and the key off
+   * one snapshot.
    */
   localEnvOverride(
     firstParty = this.proxyFirstParty,
     window?: number,
     routed = false,
     isolate = this.config.isolate,
+    instructionEnv?: Readonly<Record<string, string>>,
   ): Record<string, string> | undefined {
     const over: Record<string, string> = {};
 
@@ -7107,6 +7224,10 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       Object.assign(over, ISOLATED_ENV);
     }
 
+    if (instructionEnv) {
+      Object.assign(over, instructionEnv);
+    }
+
     return Object.keys(over).length === 0 ? undefined : over;
   }
 
@@ -7131,8 +7252,43 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   }
 
   /** The child env a keeper hands Claude: dsh's environment plus the plugin's additions. */
-  keeperEnv(firstParty?: boolean, window?: number, routed?: boolean, isolate?: boolean) {
-    return childEnv(process.env, this.localEnvOverride(firstParty, window, routed, isolate));
+  keeperEnv(
+    firstParty?: boolean,
+    window?: number,
+    routed?: boolean,
+    isolate?: boolean,
+    instructionEnv?: Readonly<Record<string, string>>,
+  ) {
+    return childEnv(
+      process.env,
+      this.localEnvOverride(firstParty, window, routed, isolate, instructionEnv),
+    );
+  }
+
+  /** What a keeper on this machine is told to run. Writes the prompt file the arguments may name. */
+  keeperStart(
+    sessionId: string,
+    spec: ClaudeProcessSpec,
+    command: string,
+    args: Array<string>,
+    cwd: string,
+  ): KeeperSpec {
+    return {
+      command,
+      args: promptArgsFor(args, PROMPT_FILES, spec.instructionEnv !== undefined),
+      cwd,
+      env: this.keeperEnv(
+        spec.firstParty === true,
+        spec.window,
+        spec.routed === true,
+        spec.isolate === true,
+        spec.instructionEnv,
+      ),
+      sessionId,
+      procSpec: spec,
+      owner: this.keeperOwner,
+      orphanMs: orphanMsFor(this.config.processIdleMs),
+    };
   }
 
   /** Spawner for one session: keeper mode needs the session to place and name the keeper. A spec
@@ -7148,6 +7304,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         spec.window,
         spec.routed === true,
         spec.isolate === true,
+        spec.instructionEnv,
       );
     }
 
@@ -7180,21 +7337,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       const handle = lazyHandle(
         spawnKeeper(
           dir,
-          {
-            command,
-            args,
-            cwd,
-            env: this.keeperEnv(
-              firstParty,
-              spec.window,
-              spec.routed === true,
-              spec.isolate === true,
-            ),
-            sessionId,
-            procSpec: spec,
-            owner: this.keeperOwner,
-            orphanMs: orphanMsFor(this.config.processIdleMs),
-          },
+          this.keeperStart(sessionId, spec, command, args, cwd),
           (argv, onGone) => launchKeeper(argv, unit, slice, onGone),
           KEEPER_START_MS,
           start.signal,
@@ -7402,9 +7545,13 @@ export class ClaudeCodeAdapter extends LlmAdapter {
 
       const key2 = registryKey(this.providerId, sessionId);
 
-      if (this.processes.has(key2)) {
+      const kept = this.processes.get(key2);
+
+      // A hot reload: the process is already ours. The reload may have turned the switch on.
+      if (kept) {
+        kept.heldForResume &&= !this.config.resumeAfterRestart;
         continue;
-      } // a hot reload: the process is already ours
+      }
 
       const run = this.runnerFor(record.host);
       const handed = promptHanded(record);
@@ -7424,6 +7571,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       this.adoptedTrust(sessionId, record.procSpec);
       this.carryTotals(proc, sessionId);
       void this.seedSchedules(proc, { sshHost: record.host }, record.startedAt);
+      // Before the hook: the replay reaches it.
+      proc.heldForResume = !this.config.resumeAfterRestart;
       proc.onIdleResult = () => this.wake(sessionId, proc);
       this.hookProcess(proc, sessionId);
       this.processes.set(key2, proc);
@@ -7650,6 +7799,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
 
         if (kept) {
           kept.onIdleResult = () => this.wake(spec.sessionId, kept);
+          kept.heldForResume &&= !this.config.resumeAfterRestart; // the reload may have turned it on
           this.hookProcess(kept, spec.sessionId);
         }
 
@@ -7693,6 +7843,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
 
       this.carryTotals(proc, spec.sessionId);
       void this.seedSchedules(proc, {}, proc.startedAt);
+      // Before the hook: the replay reaches it.
+      proc.heldForResume = !this.config.resumeAfterRestart;
       proc.onIdleResult = () => this.wake(spec.sessionId, proc);
       this.hookProcess(proc, spec.sessionId);
       this.processes.set(key2, proc);
@@ -7795,13 +7947,12 @@ export class ClaudeCodeAdapter extends LlmAdapter {
 
     if (cut) {
       proc.cutTurn = true;
+      proc.turnOpen = true; // a quiet command in it must not read as idle to the reaper
     }
 
     if (!this.config.resumeAfterRestart) {
-      // Whether to continue a cut turn is the restart resumer's call, read from dsh's log. A
-      // reply Claude finishes meanwhile must not open a turn of its own: that turn would show the
-      // reply and end, and the resumer would then see a session that moved on. It waits in the
-      // queue for the turn the resumer's notice opens.
+      // Every reattached session, not only a marked one: the busy file misses turns cut while dsh ran
+      // one of their tools, and only the resumer, reading dsh's log, knows those were cut.
       proc.heldForResume = true;
       void trace(
         join(this.stateDir, "resume.log"),
@@ -7812,8 +7963,6 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     }
 
     if (cut) {
-      proc.turnOpen = true;
-
       const drained = proc.unheard
         ? this.drainAdopted(proc, sessionId, undefined, undefined, RESTART_TEXT, () => true, 0)
         : this.drainAdopted(proc, sessionId, undefined, undefined, undefined, undefined, 0);
@@ -7902,6 +8051,10 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     await this.reattaching.get(sessionId);
     const child = await this.subagentLink(sessionId);
 
+    // Cut, and another plugin continues it. None is known to continue a subagent.
+    const continued =
+      !this.config.resumeAfterRestart && !child && (await this.busyAtBoot()).has(sessionId);
+
     for (let i = 0; i < tries; i++) {
       const agent = child
         ? this.ctx.agents.get(asSessionId(sessionId))
@@ -7926,10 +8079,18 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       const ids = new Set(entry.ids);
       const back = canceledMessages(events).filter(({ message }) => ids.has(String(message.id)));
 
+      const last = back.at(-1)?.seq ?? 0;
+
+      // They go back without opening a turn, so that they do not run ahead of the plugin that
+      // continues the session. Once a turn has opened, that is settled.
+      const early =
+        continued && !events.some(({ type, seq }) => type === "turn/start" && seq > last);
+
       const parked =
+        early ||
         entry.parked ||
         this.turnSignals.get(sessionId)?.aborted === true ||
-        stoppedSince(events, back.at(-1)?.seq ?? 0);
+        stoppedSince(events, last);
 
       // As when it was typed (`queueCompact`): dsh's check before its turn must not compact too.
       if (this.config.resume && back.some(({ message }) => isCompactLine(message))) {
@@ -8388,6 +8549,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     window?: number,
     routed = false,
     isolate = this.config.isolate,
+    instructionEnv?: Readonly<Record<string, string>>,
   ) {
     // A remote instance drives the far `claude` over SSH; no keeper, no seam, its own remote login.
     // A remote-workspace cwd is a local placeholder here; redirect it to the box's real path.
@@ -8411,9 +8573,9 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     const local: Spawner = (command, args, cwd) =>
       base(
         command,
-        promptArgsFor(args, PROMPT_FILES),
+        promptArgsFor(args, PROMPT_FILES, instructionEnv !== undefined),
         cwd,
-        this.localEnvOverride(firstParty, window, routed, isolate),
+        this.localEnvOverride(firstParty, window, routed, isolate, instructionEnv),
       );
 
     // A remote-workspace cwd runs the far `claude` over SSH on its box, even when this provider is
@@ -8861,7 +9023,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         this.publishPermissionMode(options.sessionId);
 
         if (this.config.debug) {
-          this.log("info", `spawn cwd=${prep.cwd} claude ${prep.args.join(" ")}`);
+          this.log("info", `spawn cwd=${prep.cwd} claude ${argsForLog(prep.args)}`);
         }
 
         void this.refreshCliModels(proc);
@@ -9774,6 +9936,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     this.sessionPluginErrors.delete(sessionId);
     this.sessionPluginWarnings.delete(sessionId);
     this.sessionTasks.delete(sessionId);
+    this.publishTasks(sessionId);
     this.hookRuns.delete(sessionId);
     this.sessionFallbacks.delete(sessionId);
     this.permissionAsks.delete(sessionId);
@@ -10041,7 +10204,10 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       this.publishAsides(options.sessionId);
     }
 
-    return { mode: "prompt", options: { ...options, messages } };
+    return {
+      mode: "prompt",
+      options: { ...options, messages, rules: options.rules ?? dshRules(options.messages) },
+    };
   }
 
   /** Remember the id of a message with no sender, so a notice that names it sets `noticesSeen`.
@@ -14141,7 +14307,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
    *  session title. No tool activity is shown, and a permission or control request is refused
    *  rather than asked, since nobody is watching a side call. */
   async *oneShot(options: GenerateOptions<string>): AsyncGenerator<StreamChunk> {
-    const { cwd, args, session, input } = await this.prepare(options);
+    const { cwd, args, session, input, spec } = await this.prepare(options);
 
     const proc = new ClaudeProcess({
       args: args.filter(
@@ -14157,12 +14323,19 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         temporary: false,
       },
       command: this.config.command,
-      spawner: this.spawner(undefined, undefined, undefined, await this.boxRouted()),
+      spawner: this.spawner(
+        undefined,
+        undefined,
+        undefined,
+        await this.boxRouted(),
+        undefined,
+        spec.instructionEnv,
+      ),
       onExit: () => {},
     });
 
     if (this.config.debug) {
-      this.log("info", `one-shot cwd=${cwd} claude ${proc.args.join(" ")}`);
+      this.log("info", `one-shot cwd=${cwd} claude ${argsForLog(proc.args)}`);
     }
 
     if (input !== null) {
