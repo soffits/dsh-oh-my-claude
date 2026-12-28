@@ -11,18 +11,11 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 - `subagentCompactNow` (off by default): a subagent's own `compact` call compacts at its next step. The CLI is interrupted once it has the step's tool results, runs `/compact` with the kept text, and the same turn carries on from the summary.
 - After every compaction the model gets the open items of its task list back, word for word and once, on Claude and on other routes, in subagents too. Finished items are left out, and a list with nothing open adds nothing. Until now the list survived only as far as the summary happened to mention it.
 - A compaction summary of a Claude session names the skills loaded so far and says to load them again before continuing their work. A skill's text is summarized away with the other tool results, and the model carried on without its rules.
-- A `resumeAfterRestart` key, on by default. Off, the plugin only reattaches Claude after a dsh restart and leaves cut turns alone, for a dsh where another plugin, such as dsh's session-auto-resume bundle, already continues cut turns. Thanks to @soffits (#455).
-- Claude's background commands and subagents now show in dsh's Session panel, under "Tasks in Claude". While one runs, the panel's button at the top of the chat shows Claude's mark and how many are running, so you see it without opening anything. Each row has Stop, and a click on a row opens the Tasks tab for its output.
-- **Use dsh's instruction files**, a switch in Settings → Oh My Claude, off by default. On, Claude reads `~/.dsh/AGENTS.md` and the workspace's `AGENTS.md` and `CLAUDE.md`, like the other models in dsh, instead of loading its own `CLAUDE.md` files. Claude's saved memory keeps working. Thanks to @magalz (#456, #457).
 - Runs on dsh 0.4 as well as 0.3. On 0.4 a Claude session compacts at 0.4's threshold, which no longer sets the output reservation aside. It keeps word for word the amount 0.4 is set to keep: the `retainTail` share, or without `retainTail` as much as dsh would quote.
 
 ### Changed
 
 - The second opinion sends every changed file and the prompt as they are. The filter for text that looks like a secret, new in 1.8.2 for tracked files and prompts, is left out here.
-- The page does far less work while Claude writes, most of all on a phone. The browser skips the finished parts of a long conversation that are off screen, and the running line moves without redrawing the page 60 times a second. On a stand-in for a slow phone, Send in a long conversation came back in 0.7 s instead of 1.2 s.
-- The Oh My Claude panel, its tabs, its search field, the cost dialog and the prompt history's search answer faster in a long conversation, and the Settings card shows its first screen before the rest is drawn.
-- A tab in the background sends no requests of its own while nothing happens, and coming back to the page after the phone slept reconnects at once with about half the requests.
-- Claude waits for background jobs and subagents with one call that ends at the first result, instead of several waits that ran one after another.
 - In a chat with a person, Claude ends its turn once only background work is left, and the finish notice starts the next one. It used to hold the turn open for up to 50 minutes, and a chat app that delivers only finished turns showed nothing until then. Subagents and scheduled jobs still wait inside the turn.
 
 ### Fixed
@@ -32,11 +25,34 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 - A remembered or open session model is only respelled (the `[1m]` suffix, a date stamp). One with no listed spelling is no longer swapped for another model of its family.
 - A subagent's `compact` call could hang its turn for hours when a message was waiting for Claude, as after a dsh restart. The compaction started before Claude had taken in the last tool results, so those were refused, the waiting message ran first, and the tools it called were never answered. The compaction now starts once Claude has the results and the message, and a tool called while any compaction runs is run by the MCP bridge.
 - Plan mode knows dsh 0.3's tool names: `list_host` is allowed as a read, and the names dsh 0.3 no longer has (`cordis_inspect_list`, `cordis_inspect_query`, `list_session`, `list_workspace`) are off the read-only list. The document tools (`document_*`, formerly `office_*`) and `enter_worktree`/`exit_worktree` stay refused while planning.
-- The plugin no longer asks to run on dsh 0.4 prereleases: `engines.dsh` and the dsh peer ranges now end at `<0.4.0-0`. 1.8.1 and 1.8.2 declare `<0.4.0`, which semver with prereleases counts 0.4.0 prereleases into (#419).
+- A subagent started with `subagent_fork` from a turn that was compacted on the way (`subagentCompactNow`) keeps the steps done since the compaction. The copy of its parent's conversation, new in 1.8.3, could end at the compaction; such a subagent now starts from dsh's log.
 - A prompt sent while Claude was still in a turn, which Claude took into that turn, no longer waits for a second answer that never comes.
 - The log no longer warns once per session about an unhandled `command_lifecycle` event: Claude Code now sends it around slash commands, and there is nothing to show for it.
 - With `resumeAfterRestart: false`, a Claude that outlived a dsh restart no longer gets the cut turn's prompt a second time when another plugin continues that turn.
 - With `resumeAfterRestart: false` a session is not told which dsh background jobs a restart lost: the plugin that continues cut turns names them.
+
+## [1.8.3] - 2026-12-28
+
+dsh: runs on 0.3.0-alpha.1 through 0.4.0-rc.1; built and tested on 0.4.0-rc.1. On dsh 0.2.3, stay on 1.7.6 (npm tag `dsh-0.2.3`).
+
+### Added
+
+- A `resumeAfterRestart` key, on by default. Off, the plugin only reattaches Claude after a dsh restart and leaves cut turns alone, for a dsh where another plugin, such as dsh's session-auto-resume bundle, already continues cut turns. Thanks to @soffits (#455).
+- Claude's background commands and subagents now show in dsh's Session panel, under "Tasks in Claude". While one runs, the panel's button at the top of the chat shows Claude's mark and how many are running, so you see it without opening anything. Each row has Stop, and a click on a row opens the Tasks tab for its output.
+- **Use dsh's instruction files**, a switch in Settings → Oh My Claude, off by default. On, Claude reads `~/.dsh/AGENTS.md` and the workspace's `AGENTS.md` and `CLAUDE.md`, like the other models in dsh, instead of loading its own `CLAUDE.md` files. Claude's saved memory keeps working. Thanks to @magalz (#456, #457).
+- A subagent started with dsh's `subagent_fork` continues from a copy of its parent's Claude conversation, with Claude's own tool calls in it, instead of one rebuilt from dsh's log. On dsh 0.4.0-alpha.2 and later the copy includes the finished steps of the turn that started it. Thanks to @magalz (#460).
+
+### Changed
+
+- The page does far less work while Claude writes, most of all on a phone. The browser skips the finished parts of a long conversation that are off screen, and the running line moves without redrawing the page 60 times a second. On a stand-in for a slow phone, Send in a long conversation came back in 0.7 s instead of 1.2 s.
+- The Oh My Claude panel, its tabs, its search field, the cost dialog and the prompt history's search answer faster in a long conversation, and the Settings card shows its first screen before the rest is drawn.
+- A tab in the background sends no requests of its own while nothing happens, and coming back to the page after the phone slept reconnects at once with about half the requests.
+- Claude waits for background jobs and subagents with one call that ends at the first result, instead of several waits that ran one after another.
+
+### Fixed
+
+- The Add workspace dialog shows its texts in English or Chinese when dsh has none loaded for it, as on Desktop. It showed names such as `browser.title`. Thanks to @magalz (#461).
+- Forking a session where a subagent or background job had reported back, and Claude had used none of its own tools, no longer loses the newest turns. The copy was cut by counting messages, and each report counted as one.
 - After a dsh restart, running sessions keep their dsh tools. Claude Code used to take dsh's answer during a slow start for a sign-in request, give up after five tries and lose the tools for a minute or more. Its calls now wait until dsh is ready.
 - A subagent on a smaller model reports back with dsh's own message tool. It could pick a tool of Claude Code's with nearly the same name, which cannot reach its parent, and the report was lost.
 - A message no longer waits for Anthropic's model list when the list is due for a refresh.
