@@ -83,6 +83,89 @@ const call = (id: string, name = "Bash"): string =>
   await check("at the end", text, anchored("toolu_2"), 9);
   await check("no anchor in the transcript", text, anchored("toolu_none"), 4);
   await check("counted", text, 2, 6);
+
+  // With no call to go by, the newest kept prompt's own text places the cut, not the number of
+  // prompts: a notice the CLI took as a prompt has a row dsh's count leaves out.
+  const said = (content: string) => JSON.stringify({ type: "user", message: { content } });
+  const talk = ["one", "Background subagent kid finished", "two", "ok", "ok", "go on"].map(said);
+  const talkText = `${talk.join("\n")}\n`;
+  const kept = (keep: number, newest?: string): ForkPoint => ({ keep, newest });
+  await check("past a notice", talkText, kept(2, "two"), 3, talk);
+  await check("the newest is the last row", talkText, kept(2, "go on"), 6, talk);
+
+  // Without one row that is surely it, the count decides, as for a history from before.
+  await check("a repeated prompt", talkText, kept(4, "ok"), 4, talk);
+  await check("an image alone", talkText, kept(4, ""), 4, talk);
+  await check("a prompt with no row", talkText, kept(4, "sent mid-turn"), 4, talk);
+
+  // A fork subagent is made inside its parent's turn, so its copy needs a certain end.
+  await check("inside a turn", talkText, { ...kept(2, "two"), midTurn: true }, 3, talk);
+
+  for (const [name, newest] of [
+    ["nothing after what it inherits", "go on"],
+    ["a repeated prompt, inside a turn", "ok"],
+    ["a prompt with no row, inside a turn", "its own task"],
+    ["an image alone, inside a turn", ""],
+    ["no prompt of its own", undefined],
+  ] satisfies Array<[string, string | undefined]>) {
+    await writeFile(src, talkText);
+    assert.equal(
+      await forkTranscriptTo(src, dest, "OLD", "NEW", { ...kept(1, newest), midTurn: true }),
+      false,
+      name,
+    );
+  }
+
+  // A fork made after another tool call inherits that step too, so no later prompt ends its part of
+  // the turn: the copy stops before the message that called for it, whose rows share one id.
+  const reply = (id: string, ...content: Array<object>) =>
+    JSON.stringify({ type: "assistant", message: { id, content } });
+
+  const forks = (prompt: string) => ({
+    type: "tool_use",
+    id: `toolu_${prompt}`,
+    name: "mcp__dsh__subagent_fork",
+    input: { prompt },
+  });
+
+  const turn = [
+    said("one"),
+    reply("m1", { type: "text", text: "ok" }),
+    said("two"),
+    reply("m2", { type: "tool_use", id: "toolu_l", name: "mcp__dsh__list_agents", input: {} }),
+    reply("m3", { type: "thinking", thinking: "hm" }),
+    reply("m3", forks("look at  it")),
+    reply("m3", forks("another")),
+  ];
+
+  const inside = (
+    newest: string,
+    inherited = 0,
+    text = "Agent lead sent a message: \nlook at it\nIts end",
+  ): ForkPoint => ({ ...kept(1, newest), midTurn: true, task: { text, inherited } });
+
+  const later = [...turn, said("three"), reply("m4", { type: "text", text: "ok" })];
+  await check("in a later step", `${turn.join("\n")}\n`, inside("two"), 4, turn);
+  await check("with a prompt sent since", `${later.join("\n")}\n`, inside("two"), 4, later);
+  await check("in the first step", `${turn.join("\n")}\n`, inside("one"), 2, turn);
+
+  // The same task given again: the calls the fork inherits are not the one that made it.
+  const again = [...turn, reply("m5", forks("look at it"))];
+  await check("given twice in a turn", `${again.join("\n")}\n`, inside("two", 1), 7, again);
+  const anew = [...turn, said("three"), reply("m5", forks("look at it"))];
+  await check("given in the turn before", `${anew.join("\n")}\n`, inside("two", 1), 7, anew);
+  await check("its row not written yet", `${later.join("\n")}\n`, inside("two", 1), 7, later);
+
+  for (const [name, rows, at] of [
+    ["a call with this task dsh never logged", again, inside("two")],
+    ["one it never logged, in the turn before", anew, inside("two")],
+    ["the only call with this task is inherited", turn, inside("two", 1)],
+    ["no call with this task", turn, inside("two", 0, "something else")],
+  ] satisfies Array<[string, Array<string>, ForkPoint]>) {
+    await writeFile(src, `${rows.join("\n")}\n`);
+    assert.equal(await forkTranscriptTo(src, dest, "OLD", "NEW", at), false, name);
+  }
+
   await check("everything", text, 0, 9);
   await check("more than there are", text, 99, 9);
   await check("no last newline", lines.join("\n"), 0, 9);
