@@ -20,6 +20,7 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ### Fixed
 
+- A tool result that holds an image is bounded like any other. dsh asks the route what an image costs before it moves a long result to a file, and this one gave no answer, so dsh logged "the current model has no image token calculator" and kept the whole result inline.
 - On dsh 0.4, a shell command that was running in the foreground when dsh was killed is no longer reported to its session as a lost background job. dsh 0.3 does not tell the two apart.
 - A model the installed Claude Code drops from its lineup, but the Models API still serves, stays in the picker. It used to leave the list, so a session on it was moved to a newer model of the same family: by this plugin when it was opened, and by other plugins that switch a session off an unlisted model.
 - A remembered or open session model is only respelled (the `[1m]` suffix, a date stamp). One with no listed spelling is no longer swapped for another model of its family.

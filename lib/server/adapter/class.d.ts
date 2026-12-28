@@ -313,6 +313,16 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      *  A `problem` (no `claude`, or one that cannot start) names that instead; it counts only while
      *  logged out, since a CLI that answered a login is there and runs. */
     setLoggedIn(loggedIn: boolean, problem?: CliProblem): void;
+    /** What an image costs on this route, which dsh needs to bound a tool result that holds one. */
+    imageRequestPricing(_provider: string, _model: string): {
+        priceImages: (images: ReadonlyArray<{
+            attachment: unknown;
+            offloaded?: boolean;
+        }>) => {
+            visualTokens: number;
+            text: string;
+        }[];
+    };
     /** The provider's display name, suffixed "(not logged in)" while the adapter is logged out, so a settings dropdown shows login state. */
     providerInfo(provider: string): {
         id: string;
