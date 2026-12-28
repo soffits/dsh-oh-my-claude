@@ -176,6 +176,11 @@ export declare const oversize: (ref: {
     width?: number;
     height?: number;
 }) => boolean;
+/** Claude's own estimate for an image: one token per 28 px patch, after the scaling to `MAX_IMAGE_SIDE`. */
+export declare function imageTokens({ width, height }: {
+    width?: number;
+    height?: number;
+}): number;
 /** The file extension Claude Code's Read tool needs to treat a copy as an image. */
 export declare const IMAGE_EXT: Map<string, string>;
 /**

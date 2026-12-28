@@ -594,6 +594,20 @@ export const MAX_IMAGE_SIDE = 2000;
 export const oversize = (ref: { width?: number; height?: number }): boolean =>
   (ref.width ?? 0) > MAX_IMAGE_SIDE || (ref.height ?? 0) > MAX_IMAGE_SIDE;
 
+const IMAGE_PATCH = 28;
+const UNSIZED_IMAGE_TOKENS = 1600;
+
+/** Claude's own estimate for an image: one token per 28 px patch, after the scaling to `MAX_IMAGE_SIDE`. */
+export function imageTokens({ width, height }: { width?: number; height?: number }): number {
+  if (!width || !height) {
+    return UNSIZED_IMAGE_TOKENS;
+  }
+
+  const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(width, height));
+
+  return Math.ceil((width * scale) / IMAGE_PATCH) * Math.ceil((height * scale) / IMAGE_PATCH);
+}
+
 /** The file extension Claude Code's Read tool needs to treat a copy as an image. */
 export const IMAGE_EXT = new Map([
   ["image/png", "png"],

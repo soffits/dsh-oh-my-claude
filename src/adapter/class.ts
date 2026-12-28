@@ -141,7 +141,7 @@ import {
   spawnKeeper,
   decodeTaskOutput,
 } from "../process.js";
-import { idOf, stringOf, isFileRef, isRec, numberValue } from "../decode.js";
+import { idOf, isFileRef, isImageRef, isRec, numberValue, stringOf } from "../decode.js";
 import type { ClaudeEvent } from "../process.js";
 import type {
   Agent,
@@ -457,6 +457,7 @@ import {
   COPY_CAP_MS,
   IMAGE_EXT,
   imageRefs,
+  imageTokens,
   MAX_IMAGE_SIDE,
   oversize,
   relayFileHandles,
@@ -1462,6 +1463,17 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     } catch (error) {
       this.log("warn", `provider name update: ${errorText(error)}`);
     }
+  }
+
+  /** What an image costs on this route, which dsh needs to bound a tool result that holds one. */
+  override imageRequestPricing(_provider: string, _model: string) {
+    return {
+      priceImages: (images: ReadonlyArray<{ attachment: unknown; offloaded?: boolean }>) =>
+        images.map(({ attachment, offloaded }) => ({
+          visualTokens: offloaded || !isImageRef(attachment) ? 0 : imageTokens(attachment),
+          text: "",
+        })),
+    };
   }
 
   /** The provider's display name, suffixed "(not logged in)" while the adapter is logged out, so a settings dropdown shows login state. */
