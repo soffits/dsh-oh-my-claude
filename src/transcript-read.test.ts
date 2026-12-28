@@ -166,6 +166,29 @@ const call = (id: string, name = "Bash"): string =>
     assert.equal(await forkTranscriptTo(src, dest, "OLD", "NEW", at), false, name);
   }
 
+  // A turn compacted on the way (`subagentCompactNow`) goes on after the CLI's interrupt row and the
+  // compaction's own rows, so the prompt row that comes next does not end it.
+  const boundary = JSON.stringify({ type: "system", subtype: "compact_boundary" });
+
+  const compacted = [
+    ...turn.slice(0, 4),
+    said("[Request interrupted by user]"),
+    boundary,
+    said("go on from the summary"),
+    ...turn.slice(4),
+  ];
+
+  await writeFile(src, `${compacted.join("\n")}\n`);
+  assert.equal(
+    await forkTranscriptTo(src, dest, "OLD", "NEW", inside("two")),
+    false,
+    "a turn compacted on the way",
+  );
+
+  // Claude Code's own compaction inside a turn writes no prompt row, so the call is still found.
+  const auto = [...turn.slice(0, 4), boundary, ...turn.slice(4)];
+  await check("a turn the CLI compacted by itself", `${auto.join("\n")}\n`, inside("two"), 5, auto);
+
   await check("everything", text, 0, 9);
   await check("more than there are", text, 99, 9);
   await check("no last newline", lines.join("\n"), 0, 9);

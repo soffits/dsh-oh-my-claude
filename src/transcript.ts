@@ -2030,6 +2030,7 @@ async function forkEnd(src: string, point: ForkPoint): Promise<number | undefine
   const task = point.task?.text ?? "";
   // Claude Code writes one row for each block of a message, all with the message's id.
   let message: { id: unknown; at: number } | undefined;
+  let compactedAt = -1;
   let count = 0;
 
   const found = await eachLineAt(
@@ -2043,6 +2044,10 @@ async function forkEnd(src: string, point: ForkPoint): Promise<number | undefine
 
       if (id !== undefined && id !== message?.id) {
         message = { id, at };
+      }
+
+      if (entry?.type === "system" && entry.subtype === "compact_boundary") {
+        compactedAt = at;
       }
 
       if (isHumanRow(entry)) {
@@ -2073,7 +2078,11 @@ async function forkEnd(src: string, point: ForkPoint): Promise<number | undefine
   const next = last && prompts[prompts.indexOf(last) + 1];
 
   if (point.midTurn) {
-    return last && midTurnEnd(marks, last.at, next?.at, point.task?.inherited);
+    const end = last && midTurnEnd(marks, last.at, next?.at, point.task?.inherited);
+
+    // A compaction inside a turn (`subagentCompactNow`) leaves prompt rows of its own there, so past
+    // one the next prompt row may be in the same turn, and a cut at it would lose the steps since.
+    return last && end === next?.at && compactedAt > last.at ? undefined : end;
   }
 
   let anchor = -1;
