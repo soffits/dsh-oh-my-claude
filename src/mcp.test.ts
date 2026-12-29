@@ -1298,6 +1298,18 @@ console.log("mcp ok");
     senders.push("principal" in m.source ? m.source.principal : undefined);
   };
 
+  const archived = [asSessionId("s3")];
+
+  const { workspaceRegistry } = fakePluginContext({
+    workspaceRegistry: {
+      archivedSessionIds: archived,
+      unarchiveSession: async (id) => {
+        calls.push(`unarchive ${id}`);
+        archived.splice(archived.indexOf(id), 1);
+      },
+    },
+  });
+
   // A stand-in for the controller methods the two tools read.
   const host: Parameters<typeof promptSession>[0] = {
     sessionController: fakeSessionController({
@@ -1329,6 +1341,7 @@ console.log("mcp ok");
         };
       },
     }),
+    workspaceRegistry,
     llm: fakePluginContext().llm,
   };
 
@@ -1353,6 +1366,12 @@ console.log("mcp ok");
   assert.deepEqual(calls, ["state", "prompt steer hint"]);
   const s1 = { kind: "dsh-session", channel: "dsh", id: "s1" };
   assert.deepEqual(senders, [s1, s1], "recorded as the calling session's, not the owner's");
+  calls.length = 0;
+  assert.equal(
+    await promptSession(host, caller, { sessionId: "s3", prompt: "go" }, signal),
+    "sent to session s3, which was archived and is now unarchived (queue); afterSeq 41",
+  );
+  assert.deepEqual(calls, ["state", "unarchive s3", "prompt queue go"]);
   calls.length = 0;
   await assert.rejects(
     promptSession(host, caller, { sessionId: "s1", prompt: "x" }, signal),
@@ -1541,6 +1560,7 @@ console.log("mcp ok");
         return { agent: target };
       },
     }),
+    workspaceRegistry: fakePluginContext().workspaceRegistry,
     llm: fakePluginContext({
       llm: {
         listProviders: () => [{ id: "openai-codex" }, { id: "claude-code" }],

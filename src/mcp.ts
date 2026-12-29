@@ -211,7 +211,7 @@ const OPEN_SESSION: ToolSchema = {
 const PROMPT_SESSION: ToolSchema = {
   name: "prompt_session",
   description:
-    "Send a follow-up message into an existing agent session, e.g. one open_session returned. A cold session resumes and keeps its own context. mode queue (default) runs it after the current turn; steer injects it into the running turn. provider, model and reasoningEffort are optional and switch that session's model before the message is sent, for that session only. The switch applies from the session's next step, so a turn it is already running continues on the new model, and the session stays on it until switched again. A model without a provider keeps the session's provider; reasoningEffort alone keeps its model; a different model without reasoningEffort runs at that model's default effort, while the same model keeps its effort. Switching to a provider or model the harness does not list, or to an effort the model does not take, is refused and nothing is sent; a session already on an unlisted model keeps it. Without the three the session keeps its own model. The message records this session as its sender (source.principal). Returns at once with a cursor, and the model when one was set: pass the cursor to wait_session as afterSeq to read only the replies that come after this message.",
+    "Send a follow-up message into an existing agent session, e.g. one open_session returned. A cold session resumes and keeps its own context. An archived session is unarchived first, and the reply says so. mode queue (default) runs it after the current turn; steer injects it into the running turn. provider, model and reasoningEffort are optional and switch that session's model before the message is sent, for that session only. The switch applies from the session's next step, so a turn it is already running continues on the new model, and the session stays on it until switched again. A model without a provider keeps the session's provider; reasoningEffort alone keeps its model; a different model without reasoningEffort runs at that model's default effort, while the same model keeps its effort. Switching to a provider or model the harness does not list, or to an effort the model does not take, is refused and nothing is sent; a session already on an unlisted model keeps it. Without the three the session keeps its own model. The message records this session as its sender (source.principal). Returns at once with a cursor, and the model when one was set: pass the cursor to wait_session as afterSeq to read only the replies that come after this message.",
   parameters: {
     type: "object",
     properties: {
@@ -323,7 +323,8 @@ type OpenHost = Required<
 >;
 
 /** The host services promptSession needs: the controller, and dsh's model list to check a switch. */
-type PromptHost = Pick<OpenHost, "sessionController"> & Pick<PluginContext, "llm">;
+type PromptHost = Pick<OpenHost, "sessionController" | "workspaceRegistry"> &
+  Pick<PluginContext, "llm">;
 
 /**
  * Creates and initializes a new top-level dsh session with an initial prompt.
@@ -439,17 +440,23 @@ export const callerPrincipal = (agent: Agent) => ({
  *  controller's `prompt`, so the caller is on the message from the moment it is admitted, where
  *  plugins that show queued messages read it, and in the session log. For a text prompt the
  *  controller does the same two steps: resolve the agent (resuming a cold session), then
- *  `followup` or `steer`. */
+ *  `followup` or `steer`. An archived target is unarchived first, since dsh takes a message for one
+ *  and then ends its turn as `blocked` without a model request. Returns whether it was. */
 async function deliver(
-  ctx: Pick<OpenHost, "sessionController">,
+  ctx: Pick<OpenHost, "sessionController" | "workspaceRegistry">,
   caller: Agent,
   sessionId: SessionId,
   text: string,
   mode: "queue" | "steer",
   signal: AbortSignal,
-): Promise<void> {
+): Promise<boolean> {
   const target = resolvedAgent(await ctx.sessionController.resolveAgent(sessionId));
   signal.throwIfAborted();
+  const archived = ctx.workspaceRegistry.archivedSessionIds.includes(sessionId);
+
+  if (archived) {
+    await ctx.workspaceRegistry.unarchiveSession(sessionId);
+  }
 
   // SAFETY: dsh-llm's MessageSource map has no entry for the principal the session controller
   // declares on its `user` source; the shape is the controller's own.
@@ -466,6 +473,8 @@ async function deliver(
   } else {
     target.followup(message);
   }
+
+  return archived;
 }
 
 /**
@@ -591,13 +600,15 @@ export async function promptSession(
   const mode = str(args.mode) === "steer" ? "steer" : "queue";
   const { cursor } = await ctx.sessionController.state({ sessionId }, signal);
   const route = await switchRoute(ctx, sessionId, args, signal);
-  await deliver(ctx, agent, sessionId, prompt, mode, signal);
+  const unarchived = await deliver(ctx, agent, sessionId, prompt, mode, signal);
 
   const on = route
     ? ` on ${route.provider}/${route.model}${route.reasoningEffort ? ` at ${route.reasoningEffort} effort` : ""}`
     : "";
 
-  return `sent to session ${sessionId} (${mode})${on}; afterSeq ${cursor}`;
+  const was = unarchived ? ", which was archived and is now unarchived" : "";
+
+  return `sent to session ${sessionId}${was} (${mode})${on}; afterSeq ${cursor}`;
 }
 
 /** The visible text of one dsh assistant message, its text blocks joined; empty when it has none.
@@ -1650,7 +1661,7 @@ export function registerMcpBridge(
 
           const openHost: OpenHost = { sessions, workspaceRegistry, sessionController };
           // The plugin's own context, as adapter.ts reads it: `llm` is in its inject list.
-          const promptHost: PromptHost = { sessionController, llm: ctx.llm };
+          const promptHost: PromptHost = { sessionController, workspaceRegistry, llm: ctx.llm };
           // Calls waiting for their session's agent, woken when dsh creates one.
           const waiting = new Map<string, Set<() => void>>();
           // Sessions whose wait ran out with no agent: their later calls are refused at once, so a

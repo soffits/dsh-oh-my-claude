@@ -20,6 +20,7 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 
 ### Fixed
 
+- `prompt_session` to an archived session no longer drops the message: dsh accepted it and ended the turn as blocked without a model request, while the sender was told it was sent. The session is now unarchived first, and the reply says so.
 - A tool result that holds an image is bounded like any other. dsh asks the route what an image costs before it moves a long result to a file, and this one gave no answer, so dsh logged "the current model has no image token calculator" and kept the whole result inline.
 - On dsh 0.4, a shell command that was running in the foreground when dsh was killed is no longer reported to its session as a lost background job. dsh 0.3 does not tell the two apart.
 - A model the installed Claude Code drops from its lineup, but the Models API still serves, stays in the picker. It used to leave the list, so a session on it was moved to a newer model of the same family: by this plugin when it was opened, and by other plugins that switch a session off an unlisted model.
