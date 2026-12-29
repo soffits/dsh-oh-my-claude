@@ -40,7 +40,7 @@ export declare function keyMatches(header: string | Array<string> | undefined, k
 /** The host services openSession needs; all are injected before the bridge mounts. */
 type OpenHost = Required<Pick<PluginContext, "sessions" | "workspaceRegistry" | "sessionController">>;
 /** The host services promptSession needs: the controller, and dsh's model list to check a switch. */
-type PromptHost = Pick<OpenHost, "sessionController"> & Pick<PluginContext, "llm">;
+type PromptHost = Pick<OpenHost, "sessionController" | "workspaceRegistry"> & Pick<PluginContext, "llm">;
 /**
  * Creates and initializes a new top-level dsh session with an initial prompt.
  * Used by the MCP bridge to fan out sessions from Claude Code to dsh. A provider is applied only
