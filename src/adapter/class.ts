@@ -577,6 +577,8 @@ import type {
 import { CONTINUATIONS, startQueuedNotice, subagentLinkOf } from "./wake-subagent.js";
 import type { SubagentLink } from "./wake-subagent.js";
 import { mcpAllowSettings, mcpPluginIds, withPluginsOff } from "./mcp-allow.js";
+import { cliPath } from "../box-platform.js";
+import { shellChoiceOf, shellFor, shellKey } from "../shell-choice.js";
 import { subagentIdleMs, subagentLimitsFrom } from "../subagent-hints.js";
 import { loadState } from "./load.js";
 import type { LoadSource } from "./load.js";
@@ -833,6 +835,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   /** Holds local spawns while the box is short of memory. Shared by every adapter in this dsh
    *  (each account is one), since they all spawn into the same memory. */
   memoryGate: MemoryGate = localSpawnGate;
+  /** The OS dsh runs on; a test sets it. */
+  platform: NodeJS.Platform = process.platform;
   /** The model last written to workspace-models.json per cwd, so a turn on the same model writes
    *  nothing. Shared by every mount, as the file is: one that knew only its own writes took another
    *  mount's for its own. The same for the sizes below. */
@@ -1092,6 +1096,12 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       const sessionId = key.slice(this.providerId.length + 1);
       proc.onIdleResult = () => this.wake(sessionId, proc);
     }
+
+    // A headless dsh ends by itself once nothing holds it open, and an idle Claude did until the
+    // reaper came. A reload ends this scope too, so its processes are let go of rather than killed,
+    // and the next instance holds them again.
+    this.holdProcesses(true);
+    ctx.effect?.(() => () => this.holdProcesses(false), "oh-my-claude processes");
 
     // dsh loaded a session: from here it can say what the shield is, for a Claude that was kept.
     ctx.on?.("session/created", (session) => {
@@ -2820,6 +2830,10 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     options: PromptOptions,
     { forceFresh = false }: { forceFresh?: boolean } = {},
   ): Promise<TurnPrep> {
+    // Read before the first wait: the service goes away while a headless dsh shuts down, and a turn
+    // still preparing then would start a keeper.
+    const headless = this.ctx.get?.("headlessStartup") !== undefined;
+
     // Title/compaction one-shots run from a scratch dir so their transcripts never show up in a
     // workspace's Claude Code session list.
     const cwd = options.purpose
@@ -3101,6 +3115,15 @@ export class ClaudeCodeAdapter extends LlmAdapter {
           }
         : undefined;
 
+    // The Shell choice of the computer this turn runs on, Windows only: elsewhere "PowerShell only"
+    // would leave Claude with no shell.
+    const onWindows = targetHost ? cli.windows : this.platform === "win32";
+
+    const shell =
+      options.purpose || !onWindows
+        ? undefined
+        : shellFor(shellChoiceOf(hints[shellKey(targetHost)]), engineConfig);
+
     // Side calls (title, compaction) carry no card and no workspace of their own, so they measure
     // nothing; leaving `sizes` undefined is what keeps them out of the store. The guidance also
     // rides on `--append-system-prompt`, so a CLI without that flag sends none of it and the row
@@ -3113,7 +3136,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       ? undefined
       : {
           ...contextSizes(turns, copies),
-          tools: toolsSent ? dshToolsGuidance(mcpBridge.tools, cfg.builtinTools).length : 0,
+          tools: toolsSent ? dshToolsGuidance(mcpBridge.tools, cfg.builtinTools, shell).length : 0,
         };
 
     // dsh's threshold for the CLI's own compaction, so a long turn compacts where dsh would have:
@@ -3195,6 +3218,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       testGate,
       mcpAllow,
       untrusted,
+      shell,
     });
 
     // Spec = what a running process was spawned with. `resuming` is deliberately left out: it flips
@@ -3245,6 +3269,11 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     // Trust is fixed at spawn as well: a Trust click replaces the process on the next turn.
     if (untrusted) {
       spec.untrusted = true;
+    }
+
+    // So are its tools and its prompt: another choice replaces the process on the next turn.
+    if (shell) {
+      spec.shell = shell;
     }
 
     // The servers and plugins a process loads are fixed at spawn too: a changed list replaces it.
@@ -3300,8 +3329,14 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     // Keeper or child joins the spec the same way: a flip of the Settings switch replaces each
     // running process on its session's next turn, never during one. The switch lives in the
     // default instance's hints file, which the Settings route writes, so a second instance (an SSH
-    // box, a second login) reads that file too; `readHints` caches by mtime.
-    const spawnMode = spawnModeFor(this.spawnSetting, hints[KEEPER_OFF] === true, process.platform);
+    // box, a second login) reads that file too; `readHints` caches by mtime. A Windows box gets the
+    // plain child Windows gets here: its Git Bash has no `setsid` or `flock` for a hold.
+    const spawnMode = spawnModeFor(
+      this.spawnSetting,
+      hints[KEEPER_OFF] === true,
+      cli.windows ? "win32" : this.platform,
+      headless,
+    );
 
     if (spawnMode !== "keeper") {
       spec.child = spawnMode;
@@ -5051,8 +5086,14 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       return false;
     }
 
+    // Default's row is named after its model, so an open picker has to hear of a new lineup.
+    const moved = JSON.stringify(models) !== JSON.stringify(this.cliModels);
     this.cliModels = models;
     void this.persistCliModels(models);
+
+    if (moved) {
+      this.modelsUpdated();
+    }
 
     return true;
   }
@@ -5187,9 +5228,17 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     }
   }
 
-  /** Get the current model catalog for advisor selection. */
+  /** The models the advisor and fallback lists offer: Claude's own, without the rows someone added
+   *  or the allowlist, but under the names a router gave the aliases, as the picker shows them. */
   async getAdvisorModels(): Promise<Array<{ id: string; name: string }>> {
-    const models = await getCatalog(fetch, this.cliModels);
+    const { aliasNames = {}, aliasModels = {} } = (await this.pickerSettings()) ?? {};
+
+    const models = await getCatalog(fetch, this.cliModels, {
+      options: [],
+      replaceBuiltInOptions: false,
+      aliasNames,
+      aliasModels,
+    });
 
     return models.map((m) => ({ id: m.id, name: m.name }));
   }
@@ -6943,7 +6992,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   /** What the Settings switch shows beside its hint: the `spawn` key from the plugin config, which
    *  wins over the switch, and whether this platform runs a keeper. Fixed until dsh restarts. */
   spawnModeInfo(): SpawnModeInfo {
-    return { configured: configuredSpawn(this.spawnSetting), keeper: process.platform !== "win32" };
+    return { configured: configuredSpawn(this.spawnSetting), keeper: this.platform !== "win32" };
   }
 
   /** Turn terminal sync on or off for every mount. Off stops each mount's watchers and drops any
@@ -7584,6 +7633,11 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         continue;
       }
 
+      // The scope ended during the pass: the instance mounted next adopts it, or the next dsh.
+      if (!this.scopeActive()) {
+        return;
+      }
+
       const run = this.runnerFor(record.host);
       const handed = promptHanded(record);
 
@@ -7879,6 +7933,13 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       proc.onIdleResult = () => this.wake(spec.sessionId, proc);
       this.hookProcess(proc, spec.sessionId);
       this.processes.set(key2, proc);
+
+      // The pass goes on after its scope ended: a turn may wait on it for this very process, and
+      // would start a second Claude without it.
+      if (this.leftAlone()) {
+        proc.holdOpen(false);
+      }
+
       this.publishProcesses();
       adoptedNow.add(spec.sessionId);
       void this.sendInitialize(proc);
@@ -8335,7 +8396,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     let early = 0;
 
     for (let i = 0; i < tries && proc.alive; i++) {
-      await sleep(everyMs);
+      await sleep(everyMs, undefined, { ref: false });
 
       if (!this.sessionController && early < tries * 4) {
         early++;
@@ -8388,7 +8449,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     tries = RELOAD_RESUME_TRIES,
   ): Promise<void> {
     for (let i = 0; i < tries; i++) {
-      await sleep(everyMs);
+      await sleep(everyMs, undefined, { ref: false });
       const next = mountedInstance(this.providerId);
 
       if (!next || next === this || !next.scopeActive()) {
@@ -8507,7 +8568,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
 
     for (let i = 0; i < attempts && proc.alive && proc.bridgeStale; i++) {
       if (i > 0) {
-        await sleep(retryMs);
+        await sleep(retryMs, undefined, { ref: false });
       }
 
       if (!proc.alive || !proc.bridgeStale) {
@@ -8641,6 +8702,26 @@ export class ClaudeCodeAdapter extends LlmAdapter {
 
       return local(command, args, cwd);
     };
+  }
+
+  /** Let this instance's live processes keep dsh running, or not. */
+  private holdProcesses(on: boolean) {
+    for (const [key, proc] of this.processes) {
+      if (key.startsWith(`${this.providerId}:`)) {
+        // After a code update the registry still holds processes of the version before, whose class
+        // may not have the method.
+        const kept: Partial<Pick<ClaudeProcess, "holdOpen">> = proc;
+        kept.holdOpen?.(on);
+      }
+    }
+  }
+
+  /** Whether this instance's scope is gone and no other one took its place, so nothing would let go
+   *  of a process registered now. */
+  private leftAlone(): boolean {
+    const now = mountedInstance(this.providerId);
+
+    return !contextActive(this.mountedCtx) && (!now || now === this || !now.scopeActive());
   }
 
   /** Kill this instance's live processes and drop them from the shared registry: called when an SSH
@@ -9060,6 +9141,12 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         proc.claimed = true;
         proc.claimedAt = Date.now();
         this.processes.set(key2, proc);
+
+        // A turn can outlive its scope and spawn after the scope let go of its processes.
+        if (this.leftAlone()) {
+          proc.holdOpen(false);
+        }
+
         this.thinkingBudgets.delete(options.sessionId); // a new process starts on its default
         this.publishProcesses();
         // Awaited: the write must precede the first prompt's (see sendInitialize).
@@ -9180,7 +9267,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       const home = box.sshHost ? `${await homeAt(box)}/.claude` : this.claudeHome;
       const cwd = await farCwd(box, remoteCwdFor(box.sshHost ?? "", proc.cwd));
       const projects = `${home}/projects`;
-      const dir = await transcriptDirName(box, projects, projectDirName(cwd), [id]);
+      const dir = await transcriptDirName(box, projects, projectDirName(cliPath(home, cwd)), [id]);
       const path = `${projects}/${dir}/${id}.jsonl`;
       // One at a time: a dsh start asks for every session whose Claude still runs, at once.
       folded = await this.scheduleReads(() => foldScheduleCalls(box, path));
@@ -9275,7 +9362,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     }
 
     const projects = `${home}/.claude/projects`;
-    const own = projectDirName(await farCwd(box, remoteCwdFor(host, cwd)));
+    const own = projectDirName(cliPath(projects, await farCwd(box, remoteCwdFor(host, cwd))));
     const dir = await transcriptDirName(box, projects, own, [id]);
 
     return { box, path: `${projects}/${dir}/${id}.jsonl` };

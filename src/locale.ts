@@ -177,6 +177,7 @@ const EN = {
   apiKeyBilling:
     "⚠ Claude Code is using the ANTHROPIC_API_KEY from dsh's environment, so this session bills that key, not your Claude subscription. Unset it where dsh starts (its .env or service file) to use the login.",
   taskCompleted: "completed",
+  modelDefault: "Default ({model})",
   modelNeedsCliUpdate: "Newer than the installed Claude Code; update the CLI to unlock it.",
   keyRefused:
     "{host} refused the key Claude Code sent ({detail}). That key is set in a settings file's env, as a router or gateway does, and is not your Claude login, so logging in again will not help. Check that the router or gateway is running and is the one this address belongs to.",
@@ -340,6 +341,22 @@ const EN = {
   workspaceNotCreated: "The workspace could not be created: {error}",
   workspaceStuck: "dsh refused to delete {name}, so it is still in the sidebar. Try again.",
   tailscaleServer: "login server must be an http(s) URL",
+  reachDns:
+    "The name does not resolve here. On a tailnet or VPN, check the tunnel is up (tailscale status, wg show); otherwise check the spelling or use the IP.",
+  reachRoute:
+    "No route to the box, or it did not answer in time. Check it is on and reachable (ping it); a WireGuard or Tailscale box needs its tunnel up on both ends.",
+  reachHostkey:
+    "The box's host key changed or is unknown. Run `ssh <host>` once in a terminal to accept it, or fix ~/.ssh/known_hosts.",
+  reachAuth:
+    "The box refused the key. Copy one with `ssh-copy-id <host>`, or on a tailnet turn on Tailscale SSH so no key is needed.",
+  reachPolicy:
+    "Tailscale SSH is on for this box but the tailnet's policy does not let you in. Allow ssh in the tailnet ACL (Headscale: an `ssh` rule in the policy file; Tailscale: the admin console), or run `tailscale set --ssh=false` on the box to use its plain sshd.",
+  reachShell:
+    "ssh connected but the command failed on the box. Run `ssh <host> true` in a terminal to see what the login shell says.",
+  reachNoCli:
+    "ssh works but the box has no `claude` on the login PATH. Install Claude Code there, or set the box's `command` to its full path.",
+  reachGitBash:
+    "This Windows box answers ssh with cmd or PowerShell, and Oh My Claude needs Git Bash there. Install Git for Windows on it, then run this in PowerShell as administrator:",
   tailscaleKey: "that does not look like a pre-auth key",
   tailscaleNoLink: "no approval link within 15 s",
   tailscaleEnded: "tailscale login ended",
@@ -500,6 +517,7 @@ const ZH = {
   apiKeyBilling:
     "⚠ Claude Code 正在使用 dsh 环境里的 ANTHROPIC_API_KEY，此会话按该密钥计费，而不是你的 Claude 订阅。在 dsh 启动处（.env 或服务文件）去掉该变量即可改用登录账号。",
   taskCompleted: "已完成",
+  modelDefault: "默认（{model}）",
   modelNeedsCliUpdate: "比已安装的 Claude Code 更新；更新 CLI 后即可使用。",
   keyRefused:
     "{host} 拒绝了 Claude Code 发送的密钥（{detail}）。该密钥来自某个设置文件的 env（由路由或网关写入），不是你的 Claude 登录，重新登录没有用。请确认路由或网关正在运行，并且这个地址确实属于它。",
@@ -654,6 +672,22 @@ const ZH = {
   workspaceNotCreated: "无法创建工作区：{error}",
   workspaceStuck: "dsh 拒绝删除 {name}，因此它仍在侧边栏中。请重试。",
   tailscaleServer: "登录服务器必须是 http(s) 地址",
+  reachDns:
+    "这里无法解析该名称。如果用 tailnet 或 VPN，请确认隧道已连接（tailscale status、wg show）；否则请检查拼写或改用 IP。",
+  reachRoute:
+    "无法连接到这台机器，或它没有及时响应。请确认它已开机且可访问（ping 一下）；WireGuard 或 Tailscale 机器需要两端的隧道都已连接。",
+  reachHostkey:
+    "这台机器的主机密钥已更改或未知。请在终端里运行一次 `ssh <host>` 来接受它，或修正 ~/.ssh/known_hosts。",
+  reachAuth:
+    "这台机器拒绝了密钥。请用 `ssh-copy-id <host>` 复制一个密钥，或在 tailnet 上开启 Tailscale SSH，这样就不需要密钥。",
+  reachPolicy:
+    "这台机器开启了 Tailscale SSH，但 tailnet 的策略不允许你登录。请在 tailnet ACL 中允许 ssh（Headscale：策略文件里的 `ssh` 规则；Tailscale：管理控制台），或在那台机器上运行 `tailscale set --ssh=false` 改用普通的 sshd。",
+  reachShell:
+    "ssh 已连接，但命令在那台机器上失败了。请在终端里运行 `ssh <host> true`，看看登录 shell 的提示。",
+  reachNoCli:
+    "ssh 可用，但那台机器的登录 PATH 里没有 `claude`。请在那里安装 Claude Code，或把该机器的 `command` 设为完整路径。",
+  reachGitBash:
+    "这台 Windows 机器用 cmd 或 PowerShell 响应 ssh，而 Oh My Claude 需要那边是 Git Bash。请在上面安装 Git for Windows，然后以管理员身份在 PowerShell 中运行：",
   tailscaleKey: "这看起来不是预授权密钥",
   tailscaleNoLink: "15 秒内没有出现批准链接",
   tailscaleEnded: "tailscale 登录已结束",

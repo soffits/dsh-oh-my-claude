@@ -128,6 +128,7 @@ declare const EN: {
     readonly taskWaiting: "… waiting on its agents";
     readonly apiKeyBilling: "⚠ Claude Code is using the ANTHROPIC_API_KEY from dsh's environment, so this session bills that key, not your Claude subscription. Unset it where dsh starts (its .env or service file) to use the login.";
     readonly taskCompleted: "completed";
+    readonly modelDefault: "Default ({model})";
     readonly modelNeedsCliUpdate: "Newer than the installed Claude Code; update the CLI to unlock it.";
     readonly keyRefused: "{host} refused the key Claude Code sent ({detail}). That key is set in a settings file's env, as a router or gateway does, and is not your Claude login, so logging in again will not help. Check that the router or gateway is running and is the one this address belongs to.";
     readonly routerRefused: "The router at {host} refused this turn: {detail}. That is the router's own answer, not Claude's. Check which provider it is set to send to, or switch its routing off to go back to Claude.";
@@ -269,6 +270,14 @@ declare const EN: {
     readonly workspaceNotCreated: "The workspace could not be created: {error}";
     readonly workspaceStuck: "dsh refused to delete {name}, so it is still in the sidebar. Try again.";
     readonly tailscaleServer: "login server must be an http(s) URL";
+    readonly reachDns: "The name does not resolve here. On a tailnet or VPN, check the tunnel is up (tailscale status, wg show); otherwise check the spelling or use the IP.";
+    readonly reachRoute: "No route to the box, or it did not answer in time. Check it is on and reachable (ping it); a WireGuard or Tailscale box needs its tunnel up on both ends.";
+    readonly reachHostkey: "The box's host key changed or is unknown. Run `ssh <host>` once in a terminal to accept it, or fix ~/.ssh/known_hosts.";
+    readonly reachAuth: "The box refused the key. Copy one with `ssh-copy-id <host>`, or on a tailnet turn on Tailscale SSH so no key is needed.";
+    readonly reachPolicy: "Tailscale SSH is on for this box but the tailnet's policy does not let you in. Allow ssh in the tailnet ACL (Headscale: an `ssh` rule in the policy file; Tailscale: the admin console), or run `tailscale set --ssh=false` on the box to use its plain sshd.";
+    readonly reachShell: "ssh connected but the command failed on the box. Run `ssh <host> true` in a terminal to see what the login shell says.";
+    readonly reachNoCli: "ssh works but the box has no `claude` on the login PATH. Install Claude Code there, or set the box's `command` to its full path.";
+    readonly reachGitBash: "This Windows box answers ssh with cmd or PowerShell, and Oh My Claude needs Git Bash there. Install Git for Windows on it, then run this in PowerShell as administrator:";
     readonly tailscaleKey: "that does not look like a pre-auth key";
     readonly tailscaleNoLink: "no approval link within 15 s";
     readonly tailscaleEnded: "tailscale login ended";
