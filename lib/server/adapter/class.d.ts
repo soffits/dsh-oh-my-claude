@@ -204,6 +204,8 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     /** Holds local spawns while the box is short of memory. Shared by every adapter in this dsh
      *  (each account is one), since they all spawn into the same memory. */
     memoryGate: MemoryGate;
+    /** The OS dsh runs on; a test sets it. */
+    platform: NodeJS.Platform;
     /** The model last written to workspace-models.json per cwd, so a turn on the same model writes
      *  nothing. Shared by every mount, as the file is: one that knew only its own writes took another
      *  mount's for its own. The same for the sizes below. */
@@ -1202,7 +1204,8 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     relistCliModels(): Promise<void>;
     /** Seed from the last answer, unless a process has already answered this boot. */
     seedCliModels(): Promise<void>;
-    /** Get the current model catalog for advisor selection. */
+    /** The models the advisor and fallback lists offer: Claude's own, without the rows someone added
+     *  or the allowlist, but under the names a router gave the aliases, as the picker shows them. */
     getAdvisorModels(): Promise<Array<{
         id: string;
         name: string;
@@ -1796,6 +1799,11 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     hostLabelFor(sessionId: string | undefined, purpose?: string): string | undefined;
     /** The function that spawns a session's claude: over SSH for an ssh box, over SSH on the box for a remote-workspace cwd, else the local seam or node spawner with this box's login. `child` picks the seam or node; a one-shot with no session passes none and gets the seam only under `spawn: dsh` in the config, as before the switch existed. */
     spawner(firstParty?: boolean, child?: "node" | "dsh", window?: number, routed?: boolean, isolate?: boolean, instructionEnv?: Readonly<Record<string, string>>): Spawner;
+    /** Let this instance's live processes keep dsh running, or not. */
+    private holdProcesses;
+    /** Whether this instance's scope is gone and no other one took its place, so nothing would let go
+     *  of a process registered now. */
+    private leftAlone;
     /** Kill this instance's live processes and drop them from the shared registry: called when an SSH
      * box is removed from the panel, so its remote `claude` sessions do not outlive the mount. */
     disposeProcesses(): void;
