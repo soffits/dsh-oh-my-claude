@@ -40,11 +40,13 @@ import type { IdleTarget, LiveTurn, ResultFrame, TurnRecord, TurnsReply, Ultraco
 import type { SubagentLink } from "./wake-subagent.js";
 import type { LoadSource } from "./load.js";
 /** Where a compaction's verbatim tail is kept and how many tokens of it: dsh's own retention for
- *  the session's route when no budget is given. */
+ *  the session's route when no budget is given. `told`: the model has heard that some of it is
+ *  missing, which it hears once per compaction. */
 type Retention = {
     cwd: string;
     claudeId: string;
     budget?: number;
+    told?: boolean;
 };
 /** A `compact` call waiting for its compaction (`requestedCompactions`): what was asked, the fill
  *  when it was asked, whether its text reached the file the hooks read, and whether they already
@@ -868,6 +870,14 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     /** Sessions whose CLI compacted inside a turn, with where their transcript is: the newest rows
      *  are kept verbatim at the next turn's start (`settleRetention`). */
     readonly owedRetention: Map<string, Retention>;
+    /** What to tell a session about a verbatim tail its last compaction could not keep, until it is
+     *  told (`noteLostTail`). */
+    readonly tailNotes: Map<string, string>;
+    /** How much each session's last compaction was meant to keep, in tokens, for `compact_recall`. */
+    private readonly tailBudgets;
+    /** How long a turn that ended its CLI for the verbatim tail waits before each further try to start
+     *  it again. */
+    restartWaits: ReadonlyArray<number>;
     /** Sessions with a `syncCompaction` waiting or running, so one compaction syncs once. */
     readonly syncingCompactions: Set<string>;
     /** Sessions where a typed `/compact` is on its way to the CLI as the next turn. dsh's check before
@@ -1817,6 +1827,9 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     titleOneShot(options: GenerateOptions<string>): AsyncGenerator<StreamChunk>;
     /** The stream entry point: answer a session-title request directly, run a one-shot when there is no resume path, otherwise delegate to the persistent turn loop. */
     stream(options: GenerateOptions<string>): AsyncGenerator<StreamChunk>;
+    /** What a local spawn is checked against. Read per spawn from the hints store Settings writes, so
+     *  a flip applies to the next one. Off unless the switch is on; an unreadable store reads as off. */
+    private memorySettings;
     /**
      * Hold a local spawn until the memory gate finds room (only while Settings → Memory is switched
      * on; otherwise it returns at once without reading memory), naming the wait on the turn's status row
@@ -2051,12 +2064,18 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      *  and carry the task on (`rolloverCompaction`). Not stopped right here: an interrupt that beats
      *  the results makes the CLI refuse them, though the tools ran, and run each line it holds queued
      *  as a turn of its own ahead of `/compact` (probed on 2.1.355). Also for a verbatim tail still
-     *  owed: a subagent's next turn, where a chat's is put back, may never come. */
+     *  owed, in any session: the turn goes on without it until then, and a subagent's next turn may
+     *  never come. */
     armRollover(sessionId: string, proc: ClaudeProcess): void;
+    /** The `compact` call to run inside the session's turn: a subagent's. A chat's runs once its turn
+     *  ends. */
+    private rolloverAsk;
     /** Whether a turn's CLI, at a model request, can be ended and started again for the verbatim tail
      *  it is owed: nothing of its own is lost (a task, a line it holds queued, a reply already under
      *  way), and it can be started again. */
     private canRestartInTurn;
+    /** Whether the session's CLI runs a background task, which ending the CLI would end. */
+    private hasRunningTask;
     /** The CLI is asking the model again, so the tool results and its queued lines are in: stop it for
      *  an armed compaction. When the interrupt cannot be written, the stored text waits for an
      *  automatic compaction. */
@@ -2067,6 +2086,13 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      *  so the parent sees one long answer. The tail needs a CLI started again on the transcript, so
      *  `proc` answers with the process the turn goes on with. */
     private rolloverCompaction;
+    /** Start the CLI a turn ended for its verbatim tail again, with a second and a third try: the turn
+     *  has none left to go on with. Each try gives up its wait for memory after REVIVE_WAIT_MS. */
+    private startAgain;
+    /** Why the session's CLI, ended for its verbatim tail, might not start again; undefined when it
+     *  should. Asked before it is ended, since a turn that kept its CLI goes on without the tail, and
+     *  one that lost it fails. `inTurn`: the turn starts it again itself, from its own options. */
+    restartBlocked(sessionId: string, cwd: string, inTurn: boolean): Promise<string | undefined>;
     /** Ask the CLI to stop what it is running; it answers with a result and stays alive. False when
      *  the request could not be written. With `over`, the CLI has already sent its turn's result: an
      *  idle CLI answers an interrupt with no result at all (probed on 2.1.355), so none is owed, and
@@ -2252,6 +2278,23 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      *  names, at most `compactTailCap` of the window, so a small window keeps less. Undefined off
      *  this plugin's routes, where dsh's own compaction keeps its own share. */
     tailBudget(sessionId: string, tail: TailLevel): Promise<number | undefined>;
+    /** What a compaction by Claude Code keeps word for word, in tokens, by the route and model the
+     *  session is on: the model's own `ask`, else dsh's retention for that model. The one place that
+     *  decides it. Above zero the CLI is started again on the kept rows; at zero, a policy's choice for
+     *  its model, the CLI's own compaction is left as it is. Other routes never come here: dsh
+     *  compacts them itself. */
+    private keptTail;
+    /** The `compact_recall` tool: what the session's last compaction was meant to keep and did not,
+     *  read from its transcript. */
+    recallCompacted(sessionId: string, args: Record<string, JsonValue>): Promise<string>;
+    /** Have the session told that a compaction could not keep its tail, once per compaction: with the
+     *  prompt a turn goes on with (`rolloverCompaction`), the next turn's, or in the running turn
+     *  (`tellLostTail`). Nothing when little is missing. `text`: the transcript's end when the caller
+     *  has it. */
+    private noteLostTail;
+    /** Tell a running turn that goes on without the tail it is owed, as something keeps its CLI from
+     *  being ended for longer than a moment. The tail stays owed, and is put back if that ends. */
+    private tellLostTail;
     /** The route a session's last request ran on, else its last turn's; undefined when neither is
      *  on record. */
     ranRoute(sessionId: string): {
@@ -2278,7 +2321,8 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      * while the CLI is busy (mid-turn, output of its own queued, or a background task that ending it
      * would end), for the next turn's start (`settleRetention`). `inTurn`: the caller is the turn
      * reading the CLI, just stopped, and starts it again (`rolloverCompaction`). Never throws; every
-     * outcome goes to resume.log.
+     * outcome goes to resume.log, and one that leaves much of the tail out is told to the model
+     * (`noteLostTail`).
      */
     retainTail(sessionId: string, where: Retention, proc?: ClaudeProcess | undefined, inTurn?: boolean): Promise<void>;
     /** A verbatim tail owed since a compaction inside a turn: kept now, at the next turn's start,

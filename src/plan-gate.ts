@@ -21,6 +21,7 @@ export const PLAN_REFUSAL =
  * - `skill`: loads a skill's text and nothing else (dsh-tool-skill marks the call `kind: "read"`).
  * - `ask_user_question`, `exit_plan_mode`: ask the user; the plan review is how plan mode ends.
  * - `wait_session`, `wait_agent`, `job_output`: wait for and read work already running.
+ * - `compact_recall`: reads the session's own transcript.
  * - `cordis_inspect` (dsh 0.2.3-alpha.1, read in its source 2026-11-22): runs a query its provider
  *   declares read-only. Its description says "Read-only: cannot invoke business Service methods or
  *   modify the runtime".
@@ -42,6 +43,7 @@ export const PLAN_REFUSAL =
  */
 export const PLAN_SAFE_TOOLS: ReadonlySet<string> = new Set([
   "ask_user_question",
+  "compact_recall",
   "cordis_inspect",
   "exit_plan_mode",
   "get_goal",

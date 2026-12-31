@@ -28,6 +28,7 @@ export const OWN_TOOL_NAMES: ReadonlySet<string> = new Set([
   "open_session",
   "prompt_session",
   "wait_session",
+  "compact_recall",
 ]);
 
 export interface ConfiguredMcp {

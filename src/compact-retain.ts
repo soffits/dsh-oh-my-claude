@@ -214,8 +214,8 @@ const blocksOf = (row: Row) => (Array.isArray(row.message.content) ? row.message
 
 /** The conversation ending at `leaf`, oldest first, walked back through `parentUuid` until a row
  *  with no parent or one outside the text that was read. A later copy of a row wins, as in the
- *  CLI's own loader. */
-function chainTo(lines: Array<Line>, leaf: string): Array<Line> {
+ *  CLI's own loader. `past`: goes on at an earlier compaction, whose row names what came before it. */
+function chainTo(lines: Array<Line>, leaf: string, past = false): Array<Line> {
   const byUuid = new Map<string, Line>();
 
   for (const l of lines) {
@@ -237,7 +237,7 @@ function chainTo(lines: Array<Line>, leaf: string): Array<Line> {
     }
 
     chain.push(l);
-    at = l.row.parentUuid;
+    at = l.row.parentUuid ?? (past ? l.row.logicalParentUuid : null);
   }
 
   return withParallelCalls(chain.toReversed(), byUuid, seen);
@@ -601,4 +601,48 @@ export function widenPreserved(text: string, budget: number): BoundaryEdit {
     kept: uuids.length,
     tokens: tail.reduce((sum, l) => sum + l.tokens, 0),
   };
+}
+
+/** The rows the last compaction was meant to keep and did not, oldest first, each as its line in the
+ *  transcript, and how many tokens short of the amount the kept ones are. */
+export type UnkeptTail = { rows: Array<string>; short: number };
+
+/**
+ * What of the newest `budget` tokens before the last compaction is not in the context after it. By
+ * tokens alone: the row that crosses the budget counts in, and a compaction further back does not end
+ * the stretch, since here nothing has to be a point the API accepts. Undefined when `text` holds no
+ * compaction or not the row it followed.
+ */
+export function unkeptTail(text: string, budget: number): UnkeptTail | undefined {
+  const lines = rowsOf(text);
+  const boundary = lines.findLast((l) => l.row.subtype === "compact_boundary")?.row;
+
+  const chain = boundary?.logicalParentUuid ? chainTo(lines, boundary.logicalParentUuid, true) : [];
+
+  if (chain.length === 0) {
+    return undefined;
+  }
+
+  const kept = new Set(boundary?.compactMetadata?.preservedMessages?.uuids);
+  const rows: Array<string> = [];
+  let total = 0;
+  let held = 0;
+
+  for (const l of chain.toReversed()) {
+    const { row } = l;
+
+    if (row.type === "progress" || row.isCompactSummary || row.subtype === "compact_boundary") {
+      continue;
+    }
+
+    if (kept.has(row.uuid)) {
+      held += l.tokens;
+    } else if (total < budget) {
+      rows.push(text.slice(l.start, l.end));
+    }
+
+    total += l.tokens;
+  }
+
+  return { rows: rows.toReversed(), short: Math.max(0, Math.min(budget, total) - held) };
 }

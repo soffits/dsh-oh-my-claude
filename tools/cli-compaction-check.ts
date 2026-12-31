@@ -30,7 +30,11 @@
 //       the switched request, once
 //   s15 Claude Code compacts a forked subagent on its own mid-task: it is started again with the
 //       verbatim tail inside the turn, which finishes the task
-// s2, s7, s8, s9 and s11 to s15 mount a web server, the session controller and what it needs, so the plugin's MCP
+//   s16 the same in a chat's own turn
+//   s17 as s16 with no memory left for a new Claude Code: the running one is kept, the turn goes on,
+//       is told what is missing and reads it back with `compact_recall`
+//   s18 as s17, for a background task that a restart would end
+// s2, s7, s8, s9 and s11 to s18 mount a web server, the session controller and what it needs, so the plugin's MCP
 // bridge comes up and Claude can call dsh tools. It spends tokens, on haiku and in s4 and s6 on
 // sonnet. dsh loads `lib/`, so run `bun run build` first.
 //
@@ -57,6 +61,7 @@ import { zstdDecompressSync } from "node:zlib";
 import { compactSummaryOf } from "../src/compact-summary.js";
 import { claudeSessionId, projectDirName } from "../src/adapter/transcript-watch.js";
 import type { JsonValue } from "../src/dsh.js";
+import { MEMORY_HINTS } from "../src/memory-hints.js";
 import { LIST_NOTE_HEAD } from "../src/open-list.js";
 import { readKeeperInfo } from "../src/process.js";
 
@@ -1085,6 +1090,48 @@ function sourceKind(e: Event): string | undefined {
   return isRecord(source) && typeof source.kind === "string" ? source.kind : undefined;
 }
 
+/** Ten reads in a row, enough for Claude Code to compact on its own on the way. */
+const READ_IN_PIECES =
+  "Read part1.txt, then part2.txt, in the current directory with your Read tool, 300 lines per call (limit 300, offset 1, 301, 601, 901, 1201), one call at a time, each after the last one answered: ten calls. Do not stop in between.";
+
+/** What a turn whose tail could not be kept does about it, so the check sees the tool used. */
+const THEN_RECALL =
+  "If at any point a message says that newest messages did not stay word for word, call the mcp__dsh__compact_recall tool exactly once with limit 2000 (load it with ToolSearch first if needed) and then go on. When all ten reads are done, reply with exactly: DONE-AFTER-AUTO";
+
+/** The checks s17 and s18 share: Claude Code compacted in the turn, was left running for `reason`,
+ *  the model was told once per compaction and read the missing messages back, and the turn finished. */
+function wentOnWithout(name: string, v: Verify, reason: string): void {
+  const rows = cliRows(v.cwd, v.sessionId);
+
+  if (!rows.some((r) => r.subtype === "compact_boundary")) {
+    return unmet(`${name} Claude Code compacted`, v.log.join(" | ") || "no compaction");
+  }
+
+  const text = rows.map((r) => JSON.stringify(r));
+  const told = count(v.log, `the model is told: ${reason}`);
+  check(`${name} the CLI was kept`, count(v.log, "started again") === 0, v.log.join(" | "));
+  check(`${name} the model was told`, told > 0, v.log.join(" | "));
+  check(
+    `${name} the notice reached Claude`,
+    text.some((r) => r.includes("should have stayed word for word") && r.includes(reason)),
+    "no row carries it",
+  );
+  check(
+    `${name} the missing messages were read back`,
+    text.some((r) => /messages from before the last compaction were not kept/.test(r)),
+    "no compact_recall result",
+  );
+  check(
+    `${name} the turn finished its task`,
+    v.events.some(
+      (e) => e.type === "assistant/message" && JSON.stringify(e.data).includes("DONE-AFTER-AUTO"),
+    ),
+    "no assistant message says it",
+  );
+
+  return undefined;
+}
+
 const SCENARIOS: Array<Scenario> = [
   {
     name: "s1",
@@ -1404,9 +1451,12 @@ const SCENARIOS: Array<Scenario> = [
         count(log, '"trigger":"model"') === 1,
         log.join(" | "),
       );
+      // A read of the log larger than the tail leaves nothing to put back, and the child is told.
       check(
-        "s11 the tail was kept before the task went on",
-        count(log, "verbatim tail kept") === 1 && count(log, "started again inside the turn") === 1,
+        "s11 the tail was kept before the task went on, or the child told it was not",
+        (count(log, "verbatim tail kept") === 1 &&
+          count(log, "started again inside the turn") === 1) ||
+          count(log, "the model is told") === 1,
         log.join(" | "),
       );
       check(
@@ -1503,6 +1553,85 @@ const SCENARIOS: Array<Scenario> = [
 
       return undefined;
     },
+  },
+  {
+    name: "s16",
+    ratio: 0.7,
+    retain: 15_000,
+    env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000" },
+    bridge: true,
+    disallow: OWN_AGENTS,
+    isolate: true,
+    open: true,
+    oneProcess: false,
+    steps: async ({ prompt }) => {
+      await prompt(OK);
+      await prompt(`${READ_IN_PIECES} Then reply with exactly: DONE-AFTER-AUTO`);
+    },
+    verify: (v) => {
+      const rows = cliRows(v.cwd, v.sessionId);
+
+      if (!rows.some((r) => r.subtype === "compact_boundary")) {
+        return unmet("s16 Claude Code compacted", v.log.join(" | ") || "no compaction");
+      }
+
+      check(
+        "s16 the tail was put back inside the turn",
+        count(v.log, "verbatim tail kept") > 0 && count(v.log, "started again inside the turn") > 0,
+        v.log.join(" | "),
+      );
+      check(
+        "s16 the same turn finished the task",
+        ownTurns(v.events).length === 2 &&
+          v.events.some(
+            (e) =>
+              e.type === "assistant/message" && JSON.stringify(e.data).includes("DONE-AFTER-AUTO"),
+          ),
+        `${ownTurns(v.events).length} turns`,
+      );
+
+      return undefined;
+    },
+  },
+  {
+    name: "s17",
+    ratio: 0.7,
+    retain: 15_000,
+    env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000" },
+    bridge: true,
+    disallow: OWN_AGENTS,
+    isolate: true,
+    open: true,
+    oneProcess: false,
+    steps: async ({ prompt, state }) => {
+      // The first turns settle the process; then no further one would find room.
+      await prompt(OK);
+      await prompt(OK);
+      writeFileSync(
+        join(state, "hints.json"),
+        JSON.stringify({ [MEMORY_HINTS.on]: true, [MEMORY_HINTS.childMb]: 100_000_000 }),
+      );
+      await prompt(`${READ_IN_PIECES} ${THEN_RECALL}`);
+    },
+    verify: (v) => wentOnWithout("s17", v, "there is too little free memory"),
+  },
+  {
+    name: "s18",
+    ratio: 0.7,
+    retain: 15_000,
+    env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000" },
+    bridge: true,
+    disallow: OWN_AGENTS,
+    isolate: true,
+    open: true,
+    oneProcess: false,
+    steps: async ({ prompt }) => {
+      await prompt(OK);
+      await prompt(
+        `First run the command sleep 900 with your built-in Bash tool (not mcp__dsh__bash) and run_in_background true, once. It is meant to keep running: do not wait for it or stop it. Then: ${READ_IN_PIECES} ${THEN_RECALL}`,
+      );
+    },
+    verify: (v) => wentOnWithout("s18", v, "a background task is running"),
   },
   {
     name: "s12",

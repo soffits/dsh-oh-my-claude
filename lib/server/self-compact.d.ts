@@ -64,12 +64,13 @@ export declare const storedText: (fill: ContextFill | undefined, keep: string) =
 /** What a subagent's call answers when it compacts at its next step: the compaction follows this
  *  answer, so the model is told to expect the summary, not to wrap up. */
 export declare const rolloverText: (fill: ContextFill | undefined, tail?: number) => string;
-/** The prompt that carries a subagent's task on once its context was compacted in its turn, at its
+/** The prompt that carries a session's work on once its context was compacted in its turn, at its
  *  own `ask` or not, or its `/compact` could not run (`why`). Its kept text comes
- *  first, since the compaction was made at its request. */
+ *  first, since the compaction was made at its request, then what the compaction could not keep
+ *  (`lost`). */
 export declare const rolloverPrompt: (ask: {
     keep: string;
-} | undefined, why?: string) => string;
+} | undefined, why?: string, lost?: string) => string;
 /** The notice level a session has just reached, by rank from the lowest (0): the highest of
  *  `levels` (shares of the way to automatic compaction) that the fill is at or past now and was
  *  below at the last measure. Undefined when none was crossed, the session has no automatic

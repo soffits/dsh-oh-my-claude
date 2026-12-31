@@ -2080,7 +2080,7 @@ async function forkEnd(src: string, point: ForkPoint): Promise<number | undefine
   if (point.midTurn) {
     const end = last && midTurnEnd(marks, last.at, next?.at, point.task?.inherited);
 
-    // A compaction inside a turn (`subagentCompactNow`) leaves prompt rows of its own there, so past
+    // A compaction inside a turn leaves prompt rows of its own there, so past
     // one the next prompt row may be in the same turn, and a cut at it would lose the steps since.
     return last && end === next?.at && compactedAt > last.at ? undefined : end;
   }

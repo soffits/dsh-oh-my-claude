@@ -178,15 +178,21 @@ export const rolloverText = (fill: ContextFill | undefined, tail?: number): stri
     .filter(Boolean)
     .join(" ");
 
-/** The prompt that carries a subagent's task on once its context was compacted in its turn, at its
+/** The prompt that carries a session's work on once its context was compacted in its turn, at its
  *  own `ask` or not, or its `/compact` could not run (`why`). Its kept text comes
- *  first, since the compaction was made at its request. */
-export const rolloverPrompt = (ask: { keep: string } | undefined, why?: string): string =>
+ *  first, since the compaction was made at its request, then what the compaction could not keep
+ *  (`lost`). */
+export const rolloverPrompt = (
+  ask: { keep: string } | undefined,
+  why?: string,
+  lost?: string,
+): string =>
   [
     why === undefined
       ? `[Oh My Claude] Your context was compacted${ask ? " at your request" : ""}, in the middle of your task. The summary above and the messages after it are what remains of the earlier conversation. Carry on from where you were; this is no new request, and no reason to report.`
       : `[Oh My Claude] You asked to compact your context, but it could not run (${why}). Carry on with your task as you were; this is no new request, and no reason to report.`,
     why === undefined && ask?.keep ? keepNote(ask.keep) : "",
+    lost,
   ]
     .filter(Boolean)
     .join("\n\n");

@@ -1218,6 +1218,7 @@ console.log("mcp ok");
     open: async () => "opened",
     prompt: async (a) => `prompted ${JSON.stringify(a)}`,
     wait: async () => "waited",
+    recall: async (a) => `recalled ${JSON.stringify(a)}`,
   };
 
   const listed = await handleRpc({ jsonrpc: "2.0", id: 60, method: "tools/list" }, own);
@@ -1228,6 +1229,7 @@ console.log("mcp ok");
     "open_session",
     "prompt_session",
     "wait_session",
+    "compact_recall",
   ]);
   assert.deepEqual(
     // Everything listed after the two dsh tools is the bridge's own, so a tool added to one list
@@ -1255,6 +1257,22 @@ console.log("mcp ok");
   );
 
   assert.equal(rpcFirstText(sent), 'prompted {"sessionId":"s2","prompt":"redo step 2"}');
+
+  const recalled = await handleRpc(
+    {
+      jsonrpc: "2.0",
+      id: 63,
+      method: "tools/call",
+      params: { name: "compact_recall", arguments: { query: "herons" } },
+    },
+    { ...own, mode: () => "plan" },
+  );
+
+  assert.equal(
+    rpcFirstText(recalled),
+    'recalled {"query":"herons"}',
+    "a read, so in plan mode too",
+  );
 
   // Without the host functions the tools are neither listed nor callable.
   const absent = await handleRpc(

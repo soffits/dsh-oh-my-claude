@@ -249,6 +249,21 @@ export class MemoryGate {
     }
   }
 
+  /** Whether a spawn asked for now would be let in at once. Records and waits for nothing. */
+  async hasRoom(settings: MemoryGateSettings): Promise<boolean> {
+    const free = settings.reserveMb > 0 ? await this.read() : undefined;
+
+    return free === undefined || this.leftOf(free, settings) >= settings.reserveMb;
+  }
+
+  /** What is left of `free` once the recent spawns and the one asking now have grown. */
+  private leftOf(free: number, settings: MemoryGateSettings): number {
+    const t = this.now();
+    this.admitted = this.admitted.filter((at) => t - at < GROW_MS);
+
+    return free - (this.admitted.length + 1) * settings.perChildMb;
+  }
+
   /** The check loop for the admission at the head of the queue, asked for at `start`. */
   private async check(
     settings: MemoryGateSettings,
@@ -273,11 +288,8 @@ export class MemoryGate {
         }
 
         const t = this.now();
-        this.admitted = this.admitted.filter((at) => t - at < GROW_MS);
-        // The spawn asking now counts too: the reserve is what is left once it has grown.
-        const left = free - (this.admitted.length + 1) * settings.perChildMb;
 
-        if (left >= settings.reserveMb) {
+        if (this.leftOf(free, settings) >= settings.reserveMb) {
           this.admitted.push(t);
 
           return { kind: "ok" };
