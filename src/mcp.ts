@@ -850,48 +850,46 @@ export function listedTools({
     [WAIT_SESSION, wait !== undefined],
   ]);
 
-  return (
-    bridgedSchemas(tools, agent, hidden)
-      // readOnlyHint is what Claude Code keys concurrency on: without it every MCP call runs
-      // one after another, so parallel subagents would serialize. dsh's own permission
-      // presets still govern what a child may do.
-      .map((t) => {
-        const listed: ListedTool = {
-          name: t.name,
-          description: t.description,
-          inputSchema: t.parameters,
-          // A dsh file writer served because its Claude Code twin is left out (`builtinTools`)
-          // changes files: run in parallel with other calls, two writes could race.
-          annotations: { readOnlyHint: !FILE_WRITERS.has(t.name) },
-        };
+  return bridgedSchemas(tools, agent, hidden)
+    // readOnlyHint is what Claude Code keys concurrency on: without it every MCP call runs
+    // one after another, so parallel subagents would serialize. dsh's own permission
+    // presets still govern what a child may do.
+    .map((t) => {
+      const listed: ListedTool = {
+        name: t.name,
+        description: t.description,
+        inputSchema: t.parameters,
+        // A dsh file writer served because its Claude Code twin is left out (`builtinTools`)
+        // changes files: run in parallel with other calls, two writes could race.
+        annotations: { readOnlyHint: !FILE_WRITERS.has(t.name) },
+      };
 
-        // Claude Code defers every MCP tool behind ToolSearch, however few there are (2.1.323
-        // with five), so a model would start with no dsh tool in view. This key, which the
-        // CLI reads per tool, keeps one loaded; a tool dsh defers itself stays deferred.
-        // `_meta` is MCP's own name for the field.
-        if (alwaysLoad && t.deferLoading !== true && !deferredByPatterns(t.name, deferTools)) {
-          listed["_meta"] = { [ALWAYS_LOAD]: true };
-        }
+      // Claude Code defers every MCP tool behind ToolSearch, however few there are (2.1.323
+      // with five), so a model would start with no dsh tool in view. This key, which the
+      // CLI reads per tool, keeps one loaded; a tool dsh defers itself stays deferred.
+      // `_meta` is MCP's own name for the field.
+      if (alwaysLoad && t.deferLoading !== true && !deferredByPatterns(t.name, deferTools)) {
+        listed["_meta"] = { [ALWAYS_LOAD]: true };
+      }
 
-        return listed;
-      })
-      .concat(
-        OWN_TOOLS.flatMap((t) =>
-          !own.get(t)
-            ? []
-            : [
-                {
-                  name: t.name,
-                  description: t.description,
-                  inputSchema: t.parameters,
-                  // prompt_session changes another session, so the CLI runs it on its own: batched
-                  // beside a wait_session, the wait could otherwise read the session before it lands.
-                  annotations: { readOnlyHint: t !== PROMPT_SESSION },
-                },
-              ],
-        ),
-      )
-  );
+      return listed;
+    })
+    .concat(
+      OWN_TOOLS.flatMap((t) =>
+        !own.get(t)
+          ? []
+          : [
+              {
+                name: t.name,
+                description: t.description,
+                inputSchema: t.parameters,
+                // prompt_session changes another session, so the CLI runs it on its own: batched
+                // beside a wait_session, the wait could otherwise read the session before it lands.
+                annotations: { readOnlyHint: t !== PROMPT_SESSION },
+              },
+            ],
+      ),
+    );
 }
 
 /** The answer to a request that asks nothing of the session: the connection's handshake, a ping, or

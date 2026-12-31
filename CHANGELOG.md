@@ -12,14 +12,11 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 - After every compaction the model gets the open items of its task list back, word for word and once, on Claude and on other routes, in subagents too. Finished items are left out, and a list with nothing open adds nothing. Until now the list survived only as far as the summary happened to mention it.
 - A compaction summary of a Claude session names the skills loaded so far and says to load them again before continuing their work. A skill's text is summarized away with the other tool results, and the model carried on without its rules.
 - Runs on dsh 0.4 as well as 0.3. On 0.4 a Claude session compacts at 0.4's threshold, which no longer sets the output reservation aside. It keeps word for word the amount 0.4 is set to keep: the `retainTail` share, or without `retainTail` as much as dsh would quote.
-- Settings → Oh My Claude → Boxes has a Shell dropdown on each computer's row: Automatic, Bash only or PowerShell only. It picks the shell tool Claude keeps on that Windows PC, this one or an SSH box, and is greyed out on any other system. The default, Automatic, changes nothing. Thanks to @magalz (#465, #466).
-- A Windows PC works as an SSH box once its ssh starts Git Bash, with "Keep Claude running across dsh restarts" left on. A box that still answers with cmd or PowerShell now says so on its row, with the command that changes it.
 
 ### Changed
 
 - The second opinion sends every changed file and the prompt as they are. The filter for text that looks like a secret, new in 1.8.2 for tracked files and prompts, is left out here.
 - In a chat with a person, Claude ends its turn once only background work is left, and the finish notice starts the next one. It used to hold the turn open for up to 50 minutes, and a chat app that delivers only finished turns showed nothing until then. Subagents and scheduled jobs still wait inside the turn.
-- The model picker names the model behind Default: "Default (Opus 5.6)" where it read "Default (recommended)", and "默认（Opus 5.6）" in Chinese. Behind a router that takes over one of Claude's model names, the old label stays. Thanks to @Ronnoc (#467).
 
 ### Fixed
 
@@ -35,6 +32,25 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 - The log no longer warns once per session about an unhandled `command_lifecycle` event: Claude Code now sends it around slash commands, and there is nothing to show for it.
 - With `resumeAfterRestart: false`, a Claude that outlived a dsh restart no longer gets the cut turn's prompt a second time when another plugin continues that turn.
 - With `resumeAfterRestart: false` a session is not told which dsh background jobs a restart lost: the plugin that continues cut turns names them.
+
+## [1.9.0] - 2026-12-30
+
+dsh: runs on 0.3.0-alpha.1 through 0.4.1-alpha.1; built and tested on 0.4.1-alpha.1. On dsh 0.2.3, stay on 1.7.6 (npm tag `dsh-0.2.3`).
+
+### Added
+
+- Settings → Oh My Claude → Boxes has a Shell dropdown on each computer's row: Automatic, Bash only or PowerShell only. It picks the shell tool Claude keeps on that Windows PC, this one or an SSH box, and is greyed out on any other system. The default, Automatic, changes nothing. Thanks to @magalz (#465, #466).
+- A Windows PC works as an SSH box once its ssh starts Git Bash, with "Keep Claude running across dsh restarts" left on. A box that still answers with cmd or PowerShell now says so on its row, with the command that changes it.
+
+### Changed
+
+- Runs on dsh 0.4.1. The package's `engines.dsh` range is now `>=0.3.0-alpha.1 <0.5.0`; it stopped below 0.4.0, so dsh 0.4.1-alpha.1 skipped the plugin at start.
+- Settings → Oh My Claude names dsh's built-in session modes the way dsh 0.4.1 does: "Agent Mode" where it read "PTC mode" and "Legacy mode" where it read "Standard mode", in Chinese too. dsh's Chat mode has its name there instead of `chat`.
+- On dsh 0.4.1, check which modes are ticked under "Claude as dsh's engine": dsh starts new sessions in Agent Mode where Standard or Creator was the default, and runs old Creator sessions as Legacy mode, so they follow those ticks.
+- The model picker names the model behind Default: "Default (Opus 5.6)" where it read "Default (recommended)", and "默认（Opus 5.6）" in Chinese. Behind a router that takes over one of Claude's model names, the old label stays. Thanks to @Ronnoc (#467).
+
+### Fixed
+
 - The help under an SSH box that did not answer is in Chinese when dsh is.
 - `dsh --profile headless` ends right after its answer, and Claude ends with it. An idle Claude process kept it open until the idle limit ended Claude, 30 minutes by default, so a script waiting for dsh hung. A headless run now starts Claude as its own child whatever the "Keep Claude running across dsh restarts" switch says, on SSH boxes too. Thanks to @magalz (#464).
 
@@ -335,8 +351,6 @@ dsh: runs on 0.2.3-alpha.3 through 0.2.3-alpha.4; built and tested on 0.2.3-alph
 
 ### Fixed
 
-- What dsh's compaction is told when a subagent or team member's Claude Code is mid-turn no longer promises a compaction "as soon as the turn ends", which never comes for a child agent (it is compacted when its next turn starts). It says that, and to carry on with the turn; the log line no longer reads as owed.
-- When `/compact` on a session's CLI gives dsh no summary, `resume.log` now says why (no live Claude Code, a turn in flight, output of a turn it started itself, a session that has not finished a turn, no input, a reported failure, no boundary, no summary in the transcript) instead of "gave no summary" for every case.
 - A turn Claude starts on its own, when a background task it launched finishes, now shows while it runs: the session is marked running in the sidebar and its output streams. dsh used to show the session idle for the whole turn and then the reply all at once.
 - On dsh 0.2.3-alpha.4, which replaced the session panel button's running dot with a glow circling the button, the glow takes the Claude look's accent in a Claude session, as the dot did. The running spinner beside a Claude session in the sidebar and in the conversation, which 0.2.3-alpha.4 draws differently, is in the accent again too. 0.2.3-alpha.3 keeps both as before.
 - The first Claude turn after dsh starts no longer logs React error #185 in an open tab. The plugin adds Claude Code's slash commands to dsh's menu one at a time, 25 ms apart, instead of about 200 in one go: each one made the tab reload every session's command list, and the burst overran React. The full list reaches the menu within about five seconds.
@@ -372,8 +386,6 @@ dsh: runs on 0.2.3-alpha.3; built and tested on 0.2.3-alpha.3.
 
 ### Added
 
-- Subagents and team members can call `compact`: they cannot choose the moment, so the text is stored, goes into the instructions of the automatic compaction that may come during the task, and is put back word for word after it, through a `PreCompact` and a `SessionStart` hook that read it from a file beside the transcript. A subagent hears the first notice level in the middle of its task. The same hooks carry a top-level session's `keep` through an automatic compaction that comes before the one it asked for.
-- resume.log gets one `compaction <session>: record {...}` line per compaction: what set it off (`model`, `backstop`, `worker-auto`, `typed`), the context when the model asked and when the CLI compacted, the last notice level and the turns since it, the kept text's and the summary's size, the verbatim tail, how long it took, and the context the next model call reported.
 - Settings → Oh My Claude → Lighter subagents, a switch that is off by default: make each dsh subagent's Claude lighter by loading only dsh's tools or the MCP servers you tick, switching chosen Claude Code plugins off in subagents, and, on Linux with systemd, starting subagent keepers in a slice you set limits on. Your own sessions keep everything. Off by default.
 
 - A Claude processes section in the Diagnostics tab lists every live Claude process with its session, state, age, idle time and memory (its own and its child processes'), shows the box's free memory, and ends idle processes one at a time or all at once. A process mid-turn ends only after a second, confirming click.
@@ -390,10 +402,6 @@ dsh: runs on 0.2.3-alpha.3; built and tested on 0.2.3-alpha.3.
 
 ### Changed
 
-- The `compact` tool says when not to use it (before the context notice there is little to free, and a compaction does not reset tone or reply language), asks for a closed point and for the call to be the last of the turn, and says that being near the limit is no reason to hurry or wrap up. Its answer adds how far automatic compaction is in tokens and about how much the compaction frees. The `keep` description is a hand-off checklist that also asks for what failed and what is done as opposed to only proposed, and the put-back note says the full transcript is still on disk.
-- A compaction the model asks for keeps a verbatim tail of its own choosing: `tail` is `short` (30k tokens), `normal` (70k, the default) or `full` (160k), each at most 35% of the window (`compactTailShort`, `compactTailNormal`, `compactTailFull`, `compactTailCap`). Automatic compaction keeps dsh's `retainTokens` or `retainRatio` as before.
-- The context notice has two levels, `compactNotices` (default `[0.8, 0.9]` of the way to automatic compaction), replacing `compactNotice`. A level is heard when the context crosses it between two turn ends, so it is heard again after a compaction brought the context back under it, and a restart no longer decides whether it is heard. The second level asks for the compaction within the next turn.
-- Every summary, automatic ones included, is asked to keep decisions with their reasons, exact names and numbers, failed approaches and pending work, and to mark what was done apart from what was only proposed.
 - When dsh asks to compact a Claude session while Claude Code is mid-turn, the row now says plainly that Claude Code compacts with its own /compact once the turn ends, and those compaction rows, and the errors for a turn already running, a stopped Claude Code process and a removed remote workspace, read in Chinese when dsh shows Chinese.
 
 - Each session's keeper, the small process that holds Claude across a dsh restart, now uses less memory: about 13 MB of its own instead of 14 MB when it starts, and 17 MB instead of 28 MB after relaying a long session's output. It starts Node in a memory-saving mode, at the cost of a little more CPU per line it passes on.
@@ -405,10 +413,6 @@ dsh: runs on 0.2.3-alpha.3; built and tested on 0.2.3-alpha.3.
 - The webhook follows a redirect only to its own host; one to another host ends the send.
 
 ### Fixed
-
-- A dsh tool that turns on while a Claude session runs (a skill that switches tools on when it loads, such as `office` with `office_render` and `office_convert`) now reaches Claude at its next step. The bridge answered the tool list once per Claude process and never said it could change, so the new tools stayed missing from the turn and from ToolSearch. It now declares `tools.listChanged`, and the first tool call after the list changes carries `notifications/tools/list_changed` ahead of its result, so Claude Code lists again.
-
-- A session rebuilt from its Claude transcript (restored after its dsh session was deleted, or reseeded) now shows the messages you sent while Claude was working, each opening the exchange Claude's answer to it belongs to. On this box a third of a session's prompts went missing that way. dsh's own notices, which reach Claude the same way, stay out. This works for messages sent from this version on; older transcripts do not record which messages were yours.
 
 - A message sent while Claude works now reaches Claude together with the line dsh-message-context adds naming who sent it and from which chat, and with a recall plugin's notes. It used to go to Claude the moment it arrived, before those plugins ran, so the sender line followed one model call later as a separate message, which Claude read as empty or took for the header of the next message. A message from someone other than you (a Telegram or Matrix chat, for example) now waits until Claude's running tool returns, then goes in one piece: the sender line, the words, then the notes. Your own typed messages still go at once unless a plugin is seen adding notes to them; from then until dsh restarts, they wait too. Waiting costs one model call. Thanks to @soffits (#375)
 
@@ -422,6 +426,8 @@ dsh: runs on 0.2.3-alpha.3; built and tested on 0.2.3-alpha.3.
 
 - Claude no longer reads a subagent's report, a background job's line or another notice that arrives while it is working as a message from you. Claude Code 2.1.333 passes any unmarked mid-turn message on as "The user sent a new message"; the plugin now marks the text you did not type, and Claude Code hands it over as coming from another source. Messages you type mid-turn are unchanged.
 
+- The second opinion no longer sends new files that look like secrets to the reviewing model. A `.env` (not `.env.example`), a key or certificate store (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.keystore`), an SSH private key (its `.pub` still goes), `.npmrc`, `.netrc`, `.pgpass`, `credentials.json`, `kubeconfig`, or any file holding a private key block stays on the box, and so does a symbolic link's target or a file reached through a linked folder outside the workspace. The card lists each file it left out and why.
+
 - A subagent that finishes a turn and then waits on agents it started (Claude Code 2.1.333 and later) is no longer shown as completed. Its Tasks row stays running, its block in the transcript says it is waiting on its agents, and the update no longer wakes an idle session.
 
 - The plugin's state no longer grows with every session ever made. The cost rows of sessions deleted from dsh are dropped once per start (capped at 3,000 sessions), and a turn end no longer re-reads the whole cost file before writing it.
@@ -431,6 +437,8 @@ dsh: runs on 0.2.3-alpha.3; built and tested on 0.2.3-alpha.3.
 - A branched Claude session no longer keeps a later turn whose prompt repeats one from before the branch point, such as a second "ok" or "continue". Each prompt the branch kept now matches one turn in Claude's history, so the repeat ends the copy.
 
 - The usage meter's history is no longer wiped when its file cannot be read for a moment (too many open files, a permission or disk error). Only a missing file starts a fresh history; any other failed read is retried, and nothing is written over the file until a read succeeds.
+
+- A session rebuilt from its Claude transcript (restored after its dsh session was deleted, or reseeded) now shows the messages you sent while Claude was working, each opening the exchange Claude's answer to it belongs to. In testing, a third of a session's prompts went missing that way. dsh's own notices, which reach Claude the same way, stay out. This works for messages sent from this version on; older transcripts do not record which messages were yours.
 
 - Reopening a session from the Restore tab no longer adds a turn the session already has. A slash command sent bare (dsh's session context or model-change note attached to it), a model switch, an image sent alone, and Claude Code's compaction summary each read as new, and the turn was appended a second time with all of Claude's steps in it. A session restored or mirrored from a terminal transcript no longer shows the compaction summary as a message you sent, and the steps after a compaction stay in the turn they belong to.
 
@@ -442,10 +450,8 @@ dsh: runs on 0.2.3-alpha.3; built and tested on 0.2.3-alpha.3.
 
 ### Changed
 
-- The descriptions and errors of the bridge's own tools (`open_session`, `prompt_session`, `wait_session`) say "agent session" and "the harness" instead of naming the harness, so the text the model reads is the same on any harness. Tool names and the `mcp__dsh__` prefix are unchanged.
 - The Node the plugin declares is 24.9, up from 22.15. Nothing changes for anyone running dsh: dsh 0.2.2 and later already need Node 24.9, so the old figure promised a Node the plugin never ran on.
-- The fork's own additions (the `compact` tool, the verbatim tail, `deferTools`, `panel` and `permissionControl`, `resumeAfterRestart`, and the sender on `open_session` and `prompt_session` messages) now pass the same lint rules as the rest of the plugin. Their tests use the typed fakes, and transcript rows are checked before they are read instead of cast. They behave as before.
-- This fork keeps both ways of reading dsh's tool list (`getAll` on 0.2.3, `schemas` before), so it keeps running on dsh 0.2.2 and its `engines.dsh` and dsh peer ranges stay at `>=0.2.2-alpha.2`. Upstream's 1.7.2 asks for 0.2.3-alpha.3 or newer.
+- Needs dsh 0.2.3-alpha.3 or newer. That dsh changed how plugins read its tool list, and the plugin now reads it the new way, so a box on an older dsh is not offered this release.
 
 ### Fixed
 
@@ -460,7 +466,6 @@ dsh: runs on 0.2.2-alpha.2 through 0.2.3-alpha.2; built and tested on 0.2.3-alph
 
 ### Added
 
-- A `compact` tool the model can call itself, on any route: the session compacts once the current turn ends, and the optional `keep` text (someone's exact words, open promises, the next step) is put back word for word right after the summary, and on Claude also goes into `/compact`'s instructions. The tool answers how full the context is, and a session nearing automatic compaction is told so once at the end of a turn (`compactNotice`, 0.8 of the way there by default), so the model can compact at a natural break before the automatic one cuts in.
 - The plan usage popover shows how earlier windows ended: a strip of bars under each 5-hour and weekly window with the typical figure, recorded per login on the box. Point at, tap or arrow through a bar for its date.
 - A second opinion on Claude's changes. Pick a model from dsh's other providers under Settings → Oh My Claude → Second opinion, and after each Claude turn that changes files a card above the composer offers that model's review of the turn's diff, with Send to Claude on each finding. Off by default; each review uses the picked provider's tokens.
 - Test gate: switch it on for a workspace in Settings and save a test command, and before Claude ends a turn there in Auto or Bypass mode the plugin runs it. While the tests fail Claude keeps fixing, up to three tries by default; a card above the composer shows the run and, when the tries run out, offers Rewind. Off by default.
@@ -482,7 +487,7 @@ dsh: runs on 0.2.2-alpha.2 through 0.2.3-alpha.2; built and tested on 0.2.3-alph
 - The cost dialog's labels and footnote read at WCAG AA contrast in light mode; dark mode looks as it did.
 - Rebuilding a Claude transcript from dsh's log no longer leaves every older copy behind. Each rebuild moved the previous transcript aside as `<id>.jsonl.replaced-<time>` and kept it forever; now the two newest copies of that transcript stay and older ones are deleted.
 - The cost pill now follows a login change made in Boxes, Accounts or another tab, switching between plan and API pricing without a page refresh.
-- Tighter trust edges between sessions, servers and boxes. An MCP server's sign-in link opens only when it is an http or https page. The tool bridge compares its key in constant time. Replies from another box are read up to 16 MB and refused past that. An SSH box's Claude login token now reaches the box on the connection's input instead of its command line, so it no longer shows in `ps` on either machine.
+- Tighter trust edges between sessions, servers and boxes. A session opened with `open_session` now starts with a line saying which session sent its first message, as `prompt_session` already did, so it no longer reads as typed by you. An MCP server's sign-in link opens only when it is an http or https page. The tool bridge compares its key in constant time. Replies from another box are read up to 16 MB and refused past that. An SSH box's Claude login token now reaches the box on the connection's input instead of its command line, so it no longer shows in `ps` on either machine.
 - The plan usage no longer turns up in another plugin's popover. The context ring was matched by any dialog button whose own svg held two circles, so a plugin button with a two-circle icon could be taken for it, get the usage block and be read out as "N% of context used". The ring is now the button whose second circle carries `stroke-dasharray`, which dsh's meter draws its reading with. Thanks to @soffits (#346)
 
 ## [1.7.0] - 2026-11-22
@@ -522,25 +527,6 @@ dsh: runs on 0.2.2-alpha.2 through 0.2.2-rc.5; built and tested on 0.2.2-rc.5.
 ### Fixed
 
 - After a hot reload of the plugin, every session that was already open logged `command "compact" is already registered in this scope` at its next turn. The agent-scoped `/compact` lives under the agent and outlasts the instance that mounted it, so the new instance mounted a second one. It now finds the first, and the typed `/compact` marks the instance mounted now, so dsh's own compaction check stands down instead of compacting a second time on top of the CLI's. Thanks to @soffits (#332)
-- The plan usage no longer shows up in other plugins' popovers. The context ring was found by any dialog button whose icon had two circles, so a media player's settings button got the usage block; the ring is now the one whose arc carries the meter's dash array.
-- `open_session` and `prompt_session` messages were recorded as the owner's own typing: dsh writes a prompt's sender only for remote callers, so a brief or follow-up one agent sent another showed as the owner's message in the chat, in mirrors to other chats and in anything reading the session log. Each one now carries the calling session as its sender (`source.principal`, kind `dsh-session`).
-- A Claude session in one long turn, a subagent on a long job most of all, now compacts at dsh's threshold inside the turn. dsh asks for its compaction between steps, and Claude Code can only refuse while it is mid-turn, so the context ran on to Claude Code's own threshold at about 97% of the window and every step paid for all of it. With a low threshold on a 1M window, that is several times the context dsh was set to keep. Each Claude process is now started with dsh's threshold for its model in `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, unless that variable is already set, so Claude Code compacts there on its own. Thanks to @soffits.
-- A session whose Claude was still in the middle of a turn when dsh restarted now gets its continue notice answered inside the turn that sent it. Claude Code queues a prompt that arrives mid-turn and answers it after that turn ends, but the plugin only counted results already waiting, so the old turn's result ended the notice's turn and the real answer ran with nobody reading it. In a subagent's session dsh has no live agent between turns, so every dsh tool call in that answer failed with "no live agent for session" and the subagent reported itself stuck. The process now tracks whether Claude is inside a turn from the lines it prints, and a prompt turn reads past the result of a turn still running. Thanks to @soffits.
-- Claude Code's own compaction, the one it runs by itself in the middle of a turn when the context fills, now opens its summary with the people in the conversation and their language too. Only the plugin's `/compact` carried those instructions, so a mid-turn compaction came back in English with people's words only as quotes, and replies to someone writing another language drifted into English for the next hour. Each Claude process gets a `PreCompact` hook for the `auto` trigger that prints the same instructions. Thanks to @soffits.
-- A dsh tool call that ran inside the bridge no longer shows up as text at the top of Claude's reply ("⤷ list_agents (ran in bridge)" followed by the whole result). It is drawn as the same tool row a relayed call gets, or folded into reasoning on a dsh that takes no tool rows from a provider. Fewer calls end up there too: Claude Code starts a call as soon as its block is written, and the second of two parallel calls used to arrive after the first had already ended the step, so it ran in the bridge. The step now waits until the whole message is in, and each relayed call is matched to its block by the tool_use id Claude Code puts on the request rather than by position, which had marked the wrong call as drawn and drawn the right one twice.
-- A subagent cut off by a dsh restart, or whose kept Claude finished while dsh was away, now continues: the wake goes through its parent with `subagents.sendMessage`, since dsh refuses to resume a subagent's session directly ("owned by subagent routing"), and the parent's own restart notice names the children already continued so it does not dispatch them again.
-
-### Changed
-
-- A message another dsh session sent through `open_session` or `prompt_session` no longer has its sender written into the text, and the chat draws no "Sent by session …" line above it. The sender stays on `source.principal` (kind `dsh-session`), which [dsh-message-context](https://github.com/soffits/dsh-message-context) draws on the assistant's side with its sender and shows to the model, as for chat channels.
-
-### Added
-
-- `resumeAfterRestart` (default on): turn it off when another plugin, such as [dsh-restart-resume](https://github.com/soffits/dsh-restart-resume), continues every turn a dsh restart cut off. The plugin then only reattaches the Claude processes: no busy-file nudges, no reconnect wakes, and a reply Claude finished while dsh was down waits for the turn that plugin opens instead of opening one of its own. The busy file is set per model stream, so a turn cut while dsh was running one of its tools was never nudged; dsh's own log sees that cut.
-- `deferTools`: with `toolLoading: dsh`, the bridged tools to leave behind Claude Code's `ToolSearch` although dsh loads them up front. A home with many tools it rarely calls (a Home Assistant server, a scheduler, plugin and session tools) no longer sends their schemas with every request; a model loads one by name when it needs it. Names take `*` as a wildcard and a leading `!` takes names back out, so `["*", "!bash", "!read"]` defers all but those two. A change starts a new Claude process on the session's next turn.
-- Every compaction summary now opens with the people who write in the conversation: each one's name, the language they write in and their newest message word for word, with a line that replies to them are in that language, and the rest of the summary is written in that language. Claude Code's summary is otherwise English and replaces the conversation itself, so replies to someone writing another language drifted into English for hours after a compaction.
-- Compacting a Claude session keeps the newest part of the conversation word for word, the way dsh's own compaction does, instead of only Claude's last reply. The share is `compaction-basic`'s `retainTokens` or `retainRatio` for the session's model, 16% of the window by default, and the summary covers only what comes before it. Claude Code has no option for this, so the plugin lists the kept rows in the compaction's transcript row, which Claude Code's `--resume` already honours, and restarts the idle CLI so its next turn loads them. It cuts only where no tool call is split from its result, waits while a background task runs, and leaves the transcript alone while the terminal mirror is on. `retainTokens: 0` keeps the old behaviour.
-- Two config keys for a dsh that runs Claude Code only as its model engine. `panel: false` leaves the Oh My Claude button (and its first-run tip) out of the composer, and `permissionControl: dsh` leaves dsh's own permission control in Claude sessions, with its three access presets, in place of the plugin's control with Claude Code's modes. Both default to what the plugin did before. A browser tab follows a change after it reloads, without the button flashing on first.
 - A session switched to Claude after another provider made tool calls in it no longer fails every turn with `400 ... tool_use.id: String should match pattern`. Call ids the API refuses, such as the `call_…|fc_…` ids of Responses-API models, are rewritten to ones it takes when the history is handed to Claude. Thanks to @ThirteenCh13 (#325)
 - `open_session` called without a prompt now fails before creating anything. It used to open a new session whose first message was the text "undefined". Thanks to @soffits (#326)
 - A second account mounted with its own `providerId` works on macOS. Its sessions keep their state one folder deeper, which made the keeper's socket path 107 bytes, past the 103 macOS allows, so every turn failed with "keeper ... did not answer". A socket path that will not fit now goes in a short private folder (the login's runtime dir, or the per-user temp dir). A keeper that cannot listen also ends its Claude process instead of leaving it running, and the error now carries the keeper's own reason. Thanks to @taseenb (#328)
