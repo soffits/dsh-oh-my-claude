@@ -279,7 +279,7 @@ const after = t.jsonl();
   for (let budget = 0; budget <= (full.kind === "edit" ? full.tokens : 0) + 10; budget += 5) {
     const edit = widen(after, budget);
 
-    if (edit.kind === "skip") {
+    if (edit.kind !== "edit") {
       continue;
     }
 
@@ -292,7 +292,7 @@ const after = t.jsonl();
 }
 
 // Too small for anything past the CLI's own last round: left as the CLI wrote it.
-assert.deepEqual(widen(after, 10), { kind: "skip", why: "Claude Code keeps as much" });
+assert.deepEqual(widen(after, 10), { kind: "enough" });
 
 assert.equal(widen(after, 0).kind, "skip");
 
@@ -396,7 +396,7 @@ assert.deepEqual(widen(before, 1_000_000), {
     (_, last) => `"uuids":${JSON.stringify([one.firsts[0], last])}`,
   );
 
-  assert.equal(widen(own, 1000, 10_000).kind, "skip");
+  assert.equal(widen(own, 1000, 10_000).kind, "enough");
   assert.equal(keptBy(widen(own, 1000, 2000)).edit.trimmed, 1);
 
   // The copy is the same row under the same id, still the answer to its call.
@@ -425,7 +425,7 @@ assert.deepEqual(widen(before, 1_000_000), {
   typed.reply("m1", [typed.text("a1")]);
   typed.reply("m2", [{ type: "text", text: log }]);
   typed.compact([], "sum1");
-  assert.equal(widen(typed.jsonl(), 1000, 2000).kind, "skip");
+  assert.equal(widen(typed.jsonl(), 1000, 2000).kind, "enough");
   assert.equal(widen(typed.jsonl(), 1000, 9000).kind, "edit", "under the cap it is kept");
 }
 

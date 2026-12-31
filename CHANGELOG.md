@@ -13,7 +13,7 @@ Versions from 1.0.0 up are on npm. Everything below 1.0.0 was released from the 
 - A compaction summary of a Claude session names the skills loaded so far and says to load them again before continuing their work. A skill's text is summarized away with the other tool results, and the model carried on without its rules.
 - Runs on dsh 0.4 as well as 0.3. On 0.4 a Claude session compacts at 0.4's threshold, which no longer sets the output reservation aside. It keeps word for word the amount 0.4 is set to keep: the `retainTail` share, or without `retainTail` as much as dsh would quote.
 
-- `compact_recall`: Claude can read back, word for word, the messages a compaction was meant to keep and did not, by page or by a text they contain. When a compaction leaves out more than a tenth of them, the model is told once, with the reason.
+- `compact_recall`: Claude can read back, word for word, the messages a compaction was meant to keep and did not, by page or by a text they contain. When they could not be put back at all, the model is told once, with the reason.
 
 ### Changed
 

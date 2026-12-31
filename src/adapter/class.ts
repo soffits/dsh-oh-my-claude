@@ -637,8 +637,6 @@ const TASK_RUNNING = "a background task is running, and putting them back would 
 
 const MIRROR_ON = "the terminal mirror is on";
 
-const UNCUT = "they could not be cut between two messages";
-
 const NOT_REWRITTEN = "the transcript could not be rewritten";
 
 /** A `compact` call waiting for its compaction (`requestedCompactions`): what was asked, the fill
@@ -13783,22 +13781,17 @@ export class ClaudeCodeAdapter extends LlmAdapter {
 
   /** Have the session told that a compaction could not keep its tail, once per compaction: with the
    *  prompt a turn goes on with (`rolloverCompaction`), the next turn's, or in the running turn
-   *  (`tellLostTail`). Nothing when little is missing. `text`: the transcript's end when the caller
-   *  has it. */
-  private async noteLostTail(
-    sessionId: string,
-    where: Retention,
-    why: string,
-    text?: string,
-  ): Promise<void> {
+   *  (`tellLostTail`). Nothing when little is missing. Not for a tail that was put in place and is
+   *  shorter than its amount: that is where the closest cut fell. */
+  private async noteLostTail(sessionId: string, where: Retention, why: string): Promise<void> {
     if (where.told) {
       return;
     }
 
     where.told = true;
     const budget = where.budget ?? (await this.keptTail(sessionId));
-    const read = text ?? (await this.readForRetention(where, budget))?.text;
-    const tail = read === undefined ? undefined : unkeptTail(read, budget);
+    const read = await this.readForRetention(where, budget);
+    const tail = read && unkeptTail(read.text, budget);
     const notice = tail && recallNotice(tail, budget, why, this.offersRecall());
 
     if (notice) {
@@ -13894,7 +13887,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
    * while the CLI is busy (mid-turn, output of its own queued, or a background task that ending it
    * would end), for the next turn's start (`settleRetention`). `inTurn`: the caller is the turn
    * reading the CLI, just stopped, and starts it again (`rolloverCompaction`). Never throws; every
-   * outcome goes to resume.log, and one that leaves much of the tail out is told to the model
+   * outcome goes to resume.log, and a tail that could not be put in place is told to the model
    * (`noteLostTail`).
    */
   async retainTail(
@@ -13951,8 +13944,12 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       const size = await this.tailSize(sessionId, budget);
       const plan = widenPreserved(planned.text, size);
 
+      if (plan.kind === "enough") {
+        return await note("skipped, Claude Code keeps as much");
+      }
+
       if (plan.kind === "skip") {
-        return await without(`skipped, ${plan.why}`, UNCUT);
+        return await without(`skipped, ${plan.why}`, NOT_REWRITTEN);
       }
 
       const blocked = proc?.alive
@@ -13991,8 +13988,6 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       await note(
         `kept the newest ${edit.kept} rows (about ${edit.tokens} tokens${edit.trimmed > 0 ? `, ${edit.trimmed} trimmed` : ""}) for the next --resume`,
       );
-      const widened = read.text.slice(0, edit.start) + edit.line + read.text.slice(edit.end);
-      await this.noteLostTail(sessionId, where, UNCUT, widened);
     } catch (error) {
       this.log("warn", `verbatim tail ${sessionId}: ${errorText(error)}`);
       await without(`failed: ${errorText(error)}`, NOT_REWRITTEN).catch(() => {});

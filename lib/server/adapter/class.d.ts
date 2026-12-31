@@ -2293,8 +2293,8 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
     recallCompacted(sessionId: string, args: Record<string, JsonValue>): Promise<string>;
     /** Have the session told that a compaction could not keep its tail, once per compaction: with the
      *  prompt a turn goes on with (`rolloverCompaction`), the next turn's, or in the running turn
-     *  (`tellLostTail`). Nothing when little is missing. `text`: the transcript's end when the caller
-     *  has it. */
+     *  (`tellLostTail`). Nothing when little is missing. Not for a tail that was put in place and is
+     *  shorter than its amount: that is where the closest cut fell. */
     private noteLostTail;
     /** Tell a running turn that goes on without the tail it is owed, as something keeps its CLI from
      *  being ended for longer than a moment. The tail stays owed, and is put back if that ends. */
@@ -2325,7 +2325,7 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      * while the CLI is busy (mid-turn, output of its own queued, or a background task that ending it
      * would end), for the next turn's start (`settleRetention`). `inTurn`: the caller is the turn
      * reading the CLI, just stopped, and starts it again (`rolloverCompaction`). Never throws; every
-     * outcome goes to resume.log, and one that leaves much of the tail out is told to the model
+     * outcome goes to resume.log, and a tail that could not be put in place is told to the model
      * (`noteLostTail`).
      */
     retainTail(sessionId: string, where: Retention, proc?: ClaudeProcess | undefined, inTurn?: boolean): Promise<void>;
