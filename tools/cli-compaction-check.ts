@@ -34,7 +34,9 @@
 //   s17 as s16 with no memory left for a new Claude Code: the running one is kept, the turn goes on,
 //       is told what is missing and reads it back with `compact_recall`
 //   s18 as s17, for a background task that a restart would end
-// s2, s7, s8, s9 and s11 to s18 mount a web server, the session controller and what it needs, so the plugin's MCP
+//   s19 as s16 with a cap below one read: the newest one comes back trimmed, and `compact_recall`
+//       has it whole
+// s2, s7, s8, s9 and s11 to s19 mount a web server, the session controller and what it needs, so the plugin's MCP
 // bridge comes up and Claude can call dsh tools. It spends tokens, on haiku and in s4 and s6 on
 // sonnet. dsh loads `lib/`, so run `bun run build` first.
 //
@@ -224,11 +226,13 @@ type Target = { provider: string; model: string; ratio: number };
  *  follows the long prompt on dsh's surface: the reply and dsh's session reminder come to about 211
  *  tokens. At 2000 compaction-basic found no range to compact and returned without a word, so dsh
  *  never compacted (2026-12-03, a scratch DSH_HOME that lists 13 skills). */
-const policy = (provider: string, model: string, ratio: number, retain = 100) => [
+const policy = (provider: string, model: string, ratio: number, retain?: number) => [
   `      - provider: ${provider}`,
   `        model: ${model}`,
   `        thresholdRatio: ${ratio}`,
-  `        retainTokens: ${retain}`,
+  `        retainTokens: ${retain ?? 100}`,
+  // dsh 0.4 reads retainTokens only with this.
+  ...(retain === undefined ? [] : ["        retainTail: true"]),
 ];
 
 /** The `--patch` overlay: the model, compaction-basic's threshold for it and for `targets`, and,
@@ -802,6 +806,7 @@ type Scenario = {
 
 /** The fields of a Claude transcript row s10 reads: messages, the boundary, the request log. */
 type CliRow = {
+  trimmedCopy?: boolean;
   uuid?: string;
   type?: string;
   subtype?: string;
@@ -1451,12 +1456,9 @@ const SCENARIOS: Array<Scenario> = [
         count(log, '"trigger":"model"') === 1,
         log.join(" | "),
       );
-      // A read of the log larger than the tail leaves nothing to put back, and the child is told.
       check(
-        "s11 the tail was kept before the task went on, or the child told it was not",
-        (count(log, "verbatim tail kept") === 1 &&
-          count(log, "started again inside the turn") === 1) ||
-          count(log, "the model is told") === 1,
+        "s11 the tail was kept before the task went on",
+        count(log, "verbatim tail kept") === 1 && count(log, "started again inside the turn") === 1,
         log.join(" | "),
       );
       check(
@@ -1632,6 +1634,51 @@ const SCENARIOS: Array<Scenario> = [
       );
     },
     verify: (v) => wentOnWithout("s18", v, "a background task is running"),
+  },
+  {
+    name: "s19",
+    ratio: 0.7,
+    retain: 2000,
+    env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000" },
+    bridge: true,
+    disallow: OWN_AGENTS,
+    isolate: true,
+    plugin: ["compactTailCap: 0.02"],
+    open: true,
+    oneProcess: false,
+    steps: async ({ prompt }) => {
+      await prompt(
+        `${READ_IN_PIECES} When all ten are done, call the mcp__dsh__compact_recall tool once with limit 1000. Then reply with exactly: DONE-AFTER-AUTO`,
+      );
+    },
+    verify: (v) => {
+      const rows = cliRows(v.cwd, v.sessionId);
+      const copies = rows.filter((r) => r.trimmedCopy === true);
+      const text = rows.map((r) => JSON.stringify(r));
+      check("s19 a result was trimmed", count(v.log, "1 trimmed") > 0, v.log.join(" | "));
+      check(
+        "s19 beside its whole row",
+        copies.length > 0 &&
+          copies.every((c) => rows.some((r) => r.uuid === c.uuid && r.trimmedCopy !== true)),
+        `${copies.length} copies`,
+      );
+      check(
+        "s19 Claude went on from it",
+        count(v.log, "started again inside the turn") > 0 &&
+          v.events.some(
+            (e) =>
+              e.type === "assistant/message" && JSON.stringify(e.data).includes("DONE-AFTER-AUTO"),
+          ),
+        "no assistant message says it",
+      );
+      check(
+        "s19 the whole result was read back",
+        text.some((r) => /messages from before the last compaction were not kept/.test(r)),
+        "no compact_recall result",
+      );
+
+      return undefined;
+    },
   },
   {
     name: "s12",
@@ -2043,7 +2090,7 @@ async function runScenario(s: Scenario) {
     await waitFor(() => !pids.some(alive), 10_000);
 
     // The one-shot summarizer runs from the plugin's scratch directory, `aux` under its state dir.
-    for (const dir of [realCwd, join(realpathSync(state), "aux")]) {
+    for (const dir of keep ? [] : [realCwd, join(realpathSync(state), "aux")]) {
       rmSync(join(homedir(), ".claude", "projects", projectDirName(dir)), {
         recursive: true,
         force: true,

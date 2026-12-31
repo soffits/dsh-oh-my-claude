@@ -2284,6 +2284,10 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      *  its model, the CLI's own compaction is left as it is. Other routes never come here: dsh
      *  compacts them itself. */
     private keptTail;
+    /** How far a tail of `budget` tokens may go: `compactTailCap` of the window, when that is more. */
+    private tailSize;
+    /** Whether the bridge offers this instance's sessions `compact_recall`. */
+    private offersRecall;
     /** The `compact_recall` tool: what the session's last compaction was meant to keep and did not,
      *  read from its transcript. */
     recallCompacted(sessionId: string, args: Record<string, JsonValue>): Promise<string>;

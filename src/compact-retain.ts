@@ -27,6 +27,15 @@ const INLINE_DATA_CHARS = 1000;
  *  proportion to their tokens, and a read that ends too early cuts the tail short. */
 export const RETENTION_READ = 6 * 1024 * 1024;
 
+/** The tool that reads back what a compaction cut or left out (`compact-recall.ts`). */
+export const RECALL_TOOL = "compact_recall";
+
+/** The least worth keeping of a trimmed tool result, in tokens. */
+const TRIM_FLOOR = 400;
+
+/** What the line that marks a cut costs, at most. */
+const TRIM_LINE = 50;
+
 /** How much of the first kept message the summary instructions quote to name the cut. */
 const EXCERPT_CHARS = 100;
 
@@ -36,6 +45,8 @@ const Block = z.object({
   tool_use_id: z.string().default(""),
   text: z.string().default(""),
   name: z.string().default(""),
+  /** A tool result's: text, or blocks. */
+  content: z.union([z.string(), z.array(z.object({ text: z.string().default("") }))]).default(""),
 });
 
 const Uuids = z.object({
@@ -51,6 +62,8 @@ const RowSchema = z.object({
   logicalParentUuid: z.union([z.string(), z.const(null)]).default(null),
   isSidechain: z.boolean().default(false),
   isCompactSummary: z.boolean().default(false),
+  /** This module's own mark on the shortened copy of a row kept past the cap (`trimmedRows`). */
+  trimmedCopy: z.boolean().default(false),
   message: z
     .object({
       id: z.string().default(""),
@@ -74,6 +87,16 @@ interface Line {
   end: number;
   /** What the row costs in the model's context, estimated (`estimateTokens`). */
   tokens: number;
+}
+
+/** How much of the newest conversation to keep, in tokens. */
+export interface TailSize {
+  /** What to come closest to. */
+  budget: number;
+  /** What not to exceed; a newest round that does is kept with its tool results trimmed. */
+  cap: number;
+  /** Whether the session has `compact_recall`, for the line that marks a cut. */
+  recall?: boolean;
 }
 
 /** Retention settings as dsh's compaction service holds them, global and per model. */
@@ -141,7 +164,8 @@ export function estimateTokens(text: string): number {
 
 /** What the model reads of a row, priced: a message's content, or an attachment (a file the CLI
  *  attached, a reminder) as a whole. Signatures are dropped and attached files counted at one
- *  fixed cost each instead of by their base64. */
+ *  fixed cost each instead of by their base64. A `prompt_snapshot` costs nothing: it is the CLI's
+ *  own record of its system prompt, which no message carries. */
 function rowTokens(line: string): number {
   let files = 0;
   let parsed: unknown;
@@ -153,6 +177,10 @@ function rowTokens(line: string): number {
   }
 
   if (!isRec(parsed)) {
+    return 0;
+  }
+
+  if (isRec(parsed.attachment) && parsed.attachment.type === "prompt_snapshot") {
     return 0;
   }
 
@@ -328,15 +356,114 @@ function withParallelCalls(
   });
 }
 
+/** How many of `chars` from the front fit `room` tokens, priced as the JSON a row's cost is taken of. */
+function fitting(chars: ReadonlyArray<string>, room: number): number {
+  let cost = 0;
+
+  const over = chars.findIndex((c) => {
+    cost += c < "\u0080" ? (JSON.stringify(c).length - 2) / 4 : c.length;
+
+    return cost > room;
+  });
+
+  return over < 0 ? chars.length : over;
+}
+
+/** `text` cut to about `room` tokens: its start and its end, and between them how much is gone. */
+function trimmedText(text: string, room: number, recall: boolean): string {
+  const chars = Array.from(text);
+  const half = (room - TRIM_LINE) / 2;
+  const head = chars.slice(0, fitting(chars, half)).join("");
+  const end = chars.slice(chars.length - fitting(chars.toReversed(), half)).join("");
+  const gone = estimateTokens(text) - estimateTokens(head) - estimateTokens(end);
+  const where = recall ? `${RECALL_TOOL} returns it whole` : "the transcript has it whole";
+
+  return `${head}\n[… about ${gone} tokens cut here when the context was compacted; ${where} …]\n${end}`;
+}
+
+/** What `rows` cost together. */
+const tokensOf = (rows: Array<Line>): number => rows.reduce((sum, l) => sum + l.tokens, 0);
+
+/** The texts of a row's tool results, each priced. */
+const resultTexts = (row: Row) =>
+  blocksOf(row)
+    .filter((b) => b.type === "tool_result")
+    .flatMap((b) => (Array.isArray(b.content) ? b.content.map((c) => c.text) : [b.content]))
+    .map((text) => ({ text, tokens: estimateTokens(JSON.stringify(text)) }));
+
 /**
- * The newest rows of `chain` whose estimated cost fits `budget`, starting at a point the API
- * accepts after a summary: a user prompt (no tool result in it) or the first row of an assistant
- * message, with every earlier tool call already answered, so no tool call is split from its result
- * and no message from its other rows. Never the whole conversation since the last summary: at
- * least one assistant row stays before the cut for the summary to cover. Progress rows are left
- * out, as the CLI leaves them out of what it keeps. Empty when no such point fits.
+ * Shortened copies of the rows in `tail` whose tool results take it past `cap`, by row id: the
+ * largest results go down to one common size, and everything else in a row stays. A copy keeps its
+ * row's id, so written further down the transcript it is the one Claude Code loads. Undefined when
+ * the results are not what makes it too large.
  */
-function retainedTail(chain: Array<Line>, budget: number): Array<Line> {
+function trimmedRows(
+  tail: Array<Line>,
+  text: string,
+  { cap, recall = false }: TailSize,
+): Map<string, string> | undefined {
+  const results = tail.flatMap((l) => resultTexts(l.row));
+  const sizes = results.map((r) => r.tokens).toSorted((x, y) => x - y);
+  let room = cap - tokensOf(tail) + sizes.reduce((sum, n) => sum + n, 0);
+  let level = 0;
+
+  for (const [i, size] of sizes.entries()) {
+    level = Math.floor(room / (sizes.length - i));
+
+    if (size > level) {
+      break;
+    }
+
+    room -= size;
+  }
+
+  if (level < TRIM_FLOOR) {
+    return undefined;
+  }
+
+  const cut = new Map<JsonValue, string>(
+    results.flatMap((r) =>
+      r.tokens > level ? [[r.text, trimmedText(r.text, level, recall)] as const] : [],
+    ),
+  );
+
+  // Written from the row's own text, so every field this module does not read stays as it was.
+  return new Map(
+    tail.flatMap((l) => {
+      if (!resultTexts(l.row).some((r) => cut.has(r.text))) {
+        return [];
+      }
+
+      const row: unknown = JSON.parse(text.slice(l.start, l.end));
+
+      const copy = JSON.stringify(
+        { ...(isRec(row) && row), trimmedCopy: true },
+        (_key: string, value: JsonValue) => cut.get(value) ?? value,
+      );
+
+      return [[l.row.uuid, copy] as const];
+    }),
+  );
+}
+
+/**
+ * The newest rows of `chain` to keep, starting at a point the API accepts after a summary: a user
+ * prompt (no tool result in it) or the first row of an assistant message, with every earlier tool
+ * call already answered, so no tool call is split from its result and no message from its other
+ * rows. Never the whole conversation since the last summary: at least one assistant row stays before
+ * the cut for the summary to cover. Progress rows are left out, as the CLI leaves them out of what
+ * it keeps.
+ *
+ * The point that keeps closest to the budget wins, over it or under, the larger of two as close,
+ * and none past the cap. At least the newest round is kept: past the cap, with its tool results
+ * trimmed (`copies`, `trimmedRows`). Empty when that is not enough, or there is no such point.
+ * `text` is what the chain was read from.
+ */
+function retainedTail(
+  chain: Array<Line>,
+  text: string,
+  size: TailSize,
+): { rows: Array<Line>; copies: Map<string, string> } {
   let floor = 0;
   chain.forEach((l, i) => {
     if (l.row.isCompactSummary || l.row.subtype === "compact_boundary") {
@@ -386,8 +513,10 @@ function retainedTail(chain: Array<Line>, budget: number): Array<Line> {
     }
   }
 
+  const from = (at: number) => chain.slice(at).filter((l) => l.row.type !== "progress");
   let total = 0;
-  let cut = -1;
+  let under = -1; // the last cut within the budget
+  let kept = 0; // what it keeps
 
   for (let i = chain.length - 1; i >= floor; i--) {
     const l = chain[i];
@@ -396,16 +525,28 @@ function retainedTail(chain: Array<Line>, budget: number): Array<Line> {
       total += l.tokens;
     }
 
-    if (total > budget) {
+    if (!cuts.has(i)) {
+      continue;
+    }
+
+    if (total <= size.budget) {
+      under = i;
+      kept = total;
+      continue;
+    }
+
+    // The first cut past the budget: anything older only keeps more.
+    if (under >= 0 && (total > size.cap || total - size.budget > size.budget - kept)) {
       break;
     }
 
-    if (cuts.has(i)) {
-      cut = i;
-    }
+    const rows = from(i);
+    const copies = total > size.cap ? trimmedRows(rows, text, size) : new Map<string, string>();
+
+    return copies ? { rows, copies } : { rows: [], copies: new Map() };
   }
 
-  return cut < 0 ? [] : chain.slice(cut).filter((l) => l.row.type !== "progress");
+  return { rows: under < 0 ? [] : from(under), copies: new Map() };
 }
 
 /** The first `EXCERPT_CHARS` of a row's text on one line, or "" for a row with none. */
@@ -448,8 +589,8 @@ function describeCut(row: Row, kept: number): string {
  * actually kept are chosen again after the compaction (`widenPreserved`), by the same rule on the
  * same rows, so the two agree unless the transcript changed in between.
  */
-export function compactInstructions(text: string, budget: number): string | undefined {
-  if (budget <= 0) {
+export function compactInstructions(text: string, size: TailSize): string | undefined {
+  if (size.budget <= 0) {
     return undefined;
   }
 
@@ -466,7 +607,7 @@ export function compactInstructions(text: string, budget: number): string | unde
     return undefined;
   }
 
-  const tail = retainedTail(chainTo(lines, leaf.row.uuid), budget);
+  const { rows: tail } = retainedTail(chainTo(lines, leaf.row.uuid), text, size);
   const first = tail[0];
 
   if (!first) {
@@ -522,21 +663,30 @@ export const summaryInstructions = (...notes: Array<string | undefined>): string
 /** The boundary row as the CLI wrote it; only the metadata is touched. */
 
 /** The replacement for the compaction's boundary row, or why there is none. `start` and `end`
- *  are the boundary line's character range in the text it was found in, newline excluded. */
+ *  are the boundary line's character range in the text it was found in, newline excluded. `line` has
+ *  the shortened copies of kept rows before the boundary, a line each; `trimmed` is their number. */
 export type BoundaryEdit =
-  | { kind: "edit"; start: number; end: number; line: string; kept: number; tokens: number }
+  | {
+      kind: "edit";
+      start: number;
+      end: number;
+      line: string;
+      kept: number;
+      tokens: number;
+      trimmed: number;
+    }
   | { kind: "skip"; why: string };
 
 /**
- * The last compaction's boundary row with its kept list widened to the newest rows that fit
- * `budget`, read from the transcript's tail after the compaction. The rows are those that led up
- * to the compaction (the boundary's `logicalParentUuid`), and the kept rows keep their anchor:
- * the summary row, which the CLI splices them after. Skipped when the CLI already keeps as much,
- * when its own kept rows are not all inside the wider list (a shape this does not know), or when
- * there is no summary row to anchor to.
+ * The last compaction's boundary row with its kept list widened to the newest rows, as many as
+ * `size` allows (`retainedTail`), read from the transcript's tail after the compaction. The rows are
+ * those that led up to the compaction (the boundary's `logicalParentUuid`), and the kept rows keep
+ * their anchor: the summary row, which the CLI splices them after. Skipped when the CLI already keeps
+ * as much and within the cap, when its own kept rows are not all inside the wider list (a shape this
+ * does not know), or when there is no summary row to anchor to.
  */
-export function widenPreserved(text: string, budget: number): BoundaryEdit {
-  if (budget <= 0) {
+export function widenPreserved(text: string, size: TailSize): BoundaryEdit {
+  if (size.budget <= 0) {
     return { kind: "skip", why: "no verbatim budget" };
   }
 
@@ -562,11 +712,11 @@ export function widenPreserved(text: string, budget: number): BoundaryEdit {
     return { kind: "skip", why: "no summary row to keep the rows after" };
   }
 
-  const tail = retainedTail(chainTo(lines, leaf), budget);
+  const { rows: tail, copies } = retainedTail(chainTo(lines, leaf), text, size);
   const uuids = tail.map((l) => l.row.uuid);
   const cliKept = meta.preservedMessages?.uuids ?? [];
 
-  if (uuids.length <= cliKept.length) {
+  if (uuids.length <= cliKept.length && copies.size === 0) {
     return { kind: "skip", why: "Claude Code keeps as much" };
   }
 
@@ -597,14 +747,20 @@ export function widenPreserved(text: string, budget: number): BoundaryEdit {
     kind: "edit",
     start: boundary.start,
     end: boundary.end,
-    line: JSON.stringify({ ...raw, compactMetadata }),
+    line: [...copies.values(), JSON.stringify({ ...raw, compactMetadata })].join("\n"),
     kept: uuids.length,
-    tokens: tail.reduce((sum, l) => sum + l.tokens, 0),
+    tokens: tail.reduce((sum, l) => {
+      const copy = copies.get(l.row.uuid);
+
+      return sum + (copy === undefined ? l.tokens : rowTokens(copy));
+    }, 0),
+    trimmed: copies.size,
   };
 }
 
 /** The rows the last compaction was meant to keep and did not, oldest first, each as its line in the
- *  transcript, and how many tokens short of the amount the kept ones are. */
+ *  transcript, and how many tokens short of the amount the kept ones are. A row kept as a trimmed
+ *  copy is one of them, whole. */
 export type UnkeptTail = { rows: Array<string>; short: number };
 
 /**
@@ -624,6 +780,11 @@ export function unkeptTail(text: string, budget: number): UnkeptTail | undefined
   }
 
   const kept = new Set(boundary?.compactMetadata?.preservedMessages?.uuids);
+
+  const whole = new Map(
+    lines.flatMap((l) => (l.row.trimmedCopy ? [] : [[l.row.uuid, l] as const])),
+  );
+
   const rows: Array<string> = [];
   let total = 0;
   let held = 0;
@@ -635,10 +796,15 @@ export function unkeptTail(text: string, budget: number): UnkeptTail | undefined
       continue;
     }
 
-    if (kept.has(row.uuid)) {
+    const isKept = kept.has(row.uuid);
+
+    if (isKept) {
       held += l.tokens;
-    } else if (total < budget) {
-      rows.push(text.slice(l.start, l.end));
+    }
+
+    if (isKept ? row.trimmedCopy : total < budget) {
+      const { start, end } = whole.get(row.uuid) ?? l;
+      rows.push(text.slice(start, end));
     }
 
     total += l.tokens;

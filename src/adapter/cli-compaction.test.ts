@@ -1016,7 +1016,7 @@ const retaining = async (retainTokens: number, config: Parameters<typeof Config>
 };
 
 /** A CLI that compacts into the transcript at `path` and can be ended. */
-const compactingCli = (path: string) => {
+const compactingCli = (path: string, rows = compaction) => {
   let killed = false;
 
   const cli = cliAnswering([boundary], {
@@ -1031,7 +1031,7 @@ const compactingCli = (path: string) => {
   const write = cli.proc.write.bind(cli.proc);
   cli.proc.write = (line: string) => {
     if (line.includes("/compact")) {
-      void appendFile(path, `${compaction}\n`);
+      void appendFile(path, `${rows}\n`);
     }
 
     return write(line);
@@ -1084,19 +1084,49 @@ const compactingCli = (path: string) => {
   assert.equal(a.owedRetention.has("s1"), true);
 }
 
-// A budget the CLI's own last round already fills: `/compact` with only the people section, and the CLI keeps its process.
+// A budget smaller than the newest round: that round stays whole, which the CLI sees to itself, so
+// it keeps its process.
 {
   const { a, path } = await retaining(10);
   const { proc, written, killed } = compactingCli(path);
   a.processes.set(registryKey(a.providerId, "s1"), proc);
   assert.equal(await a.compactionFromCli("s1"), "fresh summary");
-  assert.match(
-    written[0]!,
-    /"\/compact Open the summary[^"]*continuing that work\."/,
-    "no tail note when nothing is kept",
-  );
+  assert.match(written[0]!, /from your reply that begins \\"third answer/);
   assert.equal(killed(), false);
   assert.deepEqual(await keptRows(path), ["a3"]);
+}
+
+// A tool result larger than the cap: its shortened copy goes into the transcript under the same id,
+// just before the compaction, and the whole one can be read back.
+{
+  const { a, path } = await retaining(100, { compactTailCap: 0.01 }); // 2,000 tokens of haiku's 200k
+  const log = Array.from({ length: 1000 }, (_, i) => `log line ${i}`).join("\n");
+  const call = { type: "tool_use", id: "t1", name: "Read", input: {} };
+  const result = { type: "tool_result", tool_use_id: "t1", content: log };
+  await appendFile(
+    path,
+    `${[
+      row("a4", "a3", "assistant", { message: { role: "assistant", id: "m4", content: [call] } }),
+      row("r4", "a4", "user", { message: { role: "user", content: [result] } }),
+    ].join("\n")}\n`,
+  );
+  const { proc, killed } = compactingCli(path, compaction.replaceAll('"a3"', '"r4"'));
+  a.processes.set(registryKey(a.providerId, "s1"), proc);
+  assert.equal(await a.compactionFromCli("s1"), "fresh summary");
+  assert.equal(killed(), true);
+  assert.deepEqual(await keptRows(path), ["a4", "r4"]);
+  const rows = (await readFile(path, "utf8")).trim().split("\n");
+  const ids = rows.map((l) => objectOf(parseJson(l)).uuid);
+  assert.deepEqual(ids.slice(-5), ["a4", "r4", "r4", "b1", "s1"]);
+  assert.ok(rows.at(-4)?.includes("log line 500") && !rows.at(-3)?.includes("log line 500"));
+  assert.match(await resumeLog(), /kept the newest 2 rows \(about \d+ tokens, 1 trimmed\)/);
+  assert.equal(a.tailNotes.has("s1"), false, "the cut itself says where the rest is");
+  proc.spec = { ...proc.spec, cwd: "/work", sessionId: "claude-1" };
+  a.processes.set(registryKey(a.providerId, "s1"), proc);
+  assert.match(
+    await a.recallCompacted("s1", { query: "log line 500" }),
+    /log line 499\nlog line 500\n/,
+  );
 }
 
 // A background task would end with the CLI: owed, then kept at a later turn's start once idle.

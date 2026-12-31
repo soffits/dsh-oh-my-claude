@@ -48,6 +48,7 @@ import {
   unkeptTail,
   widenPreserved,
 } from "../compact-retain.js";
+import type { TailSize } from "../compact-retain.js";
 import {
   fillNotice,
   keepFileOf,
@@ -13534,7 +13535,10 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     const budget = await this.keptTail(sessionId, ask);
 
     const kept = await this.readForRetention(where, budget);
-    const instructions = kept ? compactInstructions(kept.text, budget) : undefined;
+
+    const instructions = kept
+      ? compactInstructions(kept.text, await this.tailSize(sessionId, budget))
+      : undefined;
 
     // Asked again: a terminal's turn or a dsh turn can arrive while the transcript is looked up.
     const since = taken(proc);
@@ -13733,6 +13737,25 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     }
   }
 
+  /** How far a tail of `budget` tokens may go: `compactTailCap` of the window, when that is more. */
+  private async tailSize(sessionId: string, budget: number): Promise<TailSize> {
+    const route = this.ranRoute(sessionId);
+
+    const info = route && (await this.fullModelInfo(route.provider, route.model).catch(() => {}));
+    const window = info?.context?.contextWindow ?? 0;
+
+    return {
+      budget,
+      cap: Math.max(budget, Math.floor(window * this.config.compactTailCap)),
+      recall: this.offersRecall(),
+    };
+  }
+
+  /** Whether the bridge offers this instance's sessions `compact_recall`. */
+  private offersRecall(): boolean {
+    return this.mcp !== undefined && this.config.dshTools;
+  }
+
   /** The `compact_recall` tool: what the session's last compaction was meant to keep and did not,
    *  read from its transcript. */
   async recallCompacted(sessionId: string, args: Record<string, JsonValue>): Promise<string> {
@@ -13776,8 +13799,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     const budget = where.budget ?? (await this.keptTail(sessionId));
     const read = text ?? (await this.readForRetention(where, budget))?.text;
     const tail = read === undefined ? undefined : unkeptTail(read, budget);
-    const offered = this.mcp !== undefined && this.config.dshTools;
-    const notice = tail && recallNotice(tail, budget, why, offered);
+    const notice = tail && recallNotice(tail, budget, why, this.offersRecall());
 
     if (notice) {
       this.tailNotes.set(sessionId, notice);
@@ -13926,7 +13948,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         return await note(budget <= 0 ? "skipped, no budget" : "skipped, no transcript");
       }
 
-      const plan = widenPreserved(planned.text, budget);
+      const size = await this.tailSize(sessionId, budget);
+      const plan = widenPreserved(planned.text, size);
 
       if (plan.kind === "skip") {
         return await without(`skipped, ${plan.why}`, UNCUT);
@@ -13946,7 +13969,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
 
       // Read again: the CLI writes its running totals to the transcript as it exits.
       const read = await this.readForRetention(where, budget);
-      const edit = read && widenPreserved(read.text, budget);
+      const edit = read && widenPreserved(read.text, size);
 
       if (!read || edit?.kind !== "edit") {
         return await without("skipped, the transcript changed under it", NOT_REWRITTEN);
@@ -13966,7 +13989,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       }
 
       await note(
-        `kept the newest ${edit.kept} rows (about ${edit.tokens} tokens) for the next --resume`,
+        `kept the newest ${edit.kept} rows (about ${edit.tokens} tokens${edit.trimmed > 0 ? `, ${edit.trimmed} trimmed` : ""}) for the next --resume`,
       );
       const widened = read.text.slice(0, edit.start) + edit.line + read.text.slice(edit.end);
       await this.noteLostTail(sessionId, where, UNCUT, widened);
