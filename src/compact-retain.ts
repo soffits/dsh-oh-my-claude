@@ -675,14 +675,15 @@ export type BoundaryEdit =
       tokens: number;
       trimmed: number;
     }
+  | { kind: "enough" }
   | { kind: "skip"; why: string };
 
 /**
  * The last compaction's boundary row with its kept list widened to the newest rows, as many as
  * `size` allows (`retainedTail`), read from the transcript's tail after the compaction. The rows are
  * those that led up to the compaction (the boundary's `logicalParentUuid`), and the kept rows keep
- * their anchor: the summary row, which the CLI splices them after. Skipped when the CLI already keeps
- * as much and within the cap, when its own kept rows are not all inside the wider list (a shape this
+ * their anchor: the summary row, which the CLI splices them after. Enough when the CLI already keeps
+ * as much and within the cap; skipped when its own kept rows are not all inside the wider list (a shape this
  * does not know), or when there is no summary row to anchor to.
  */
 export function widenPreserved(text: string, size: TailSize): BoundaryEdit {
@@ -717,7 +718,7 @@ export function widenPreserved(text: string, size: TailSize): BoundaryEdit {
   const cliKept = meta.preservedMessages?.uuids ?? [];
 
   if (uuids.length <= cliKept.length && copies.size === 0) {
-    return { kind: "skip", why: "Claude Code keeps as much" };
+    return { kind: "enough" };
   }
 
   const wide = new Set(uuids);

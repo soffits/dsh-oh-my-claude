@@ -1055,6 +1055,20 @@ const compactingCli = (path: string, rows = compaction) => {
   assert.match(await resumeLog(), /compaction s1: verbatim tail kept the newest 2 rows/);
 }
 
+// The closest cut lies under the amount, by more than a tenth of it: the tail is in place, and there is
+// nothing to tell.
+for (const [budget, rows] of [
+  [170, ["u3", "a3"]],
+  [90, ["a3"]],
+] as const) {
+  const { a, path } = await retaining(budget);
+  const { proc } = compactingCli(path);
+  a.processes.set(registryKey(a.providerId, "s1"), proc);
+  await a.compactionFromCli("s1");
+  assert.deepEqual(await keptRows(path), rows);
+  assert.equal(a.tailNotes.has("s1"), false, `${budget} tokens`);
+}
+
 // In a subagent's turn the process is busy by design: the tail is put back at once all the same, and
 // what dsh sends until the turn has its new process waits in dsh's inbox.
 {

@@ -1462,6 +1462,11 @@ const SCENARIOS: Array<Scenario> = [
         log.join(" | "),
       );
       check(
+        "s11 a kept tail brings no notice",
+        count(log, "the model is told") === 0,
+        log.join(" | "),
+      );
+      check(
         "s11 the task went on in the same turn",
         rest.length === 0,
         `${rest.length} more turns`,
