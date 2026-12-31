@@ -245,6 +245,157 @@ try {
     assert.match(written[1]!, /next: run the tests/, "the kept text follows the summary");
   }
 
+  /** The process a turn goes on with once the first one was ended for its verbatim tail. */
+  const successor = (a: ClaudeCodeAdapter) => {
+    const written: Array<string> = [];
+    const queue: Array<ClaudeEvent> = [say("carrying on"), ok];
+
+    const proc = fakeClaudeProcess({
+      alive: true,
+      exitCode: 0,
+      spec: { model: "m", sessionId: "c1" },
+      write: (line: string) => {
+        written.push(line);
+
+        return true;
+      },
+      nextEvent: async () => queue.shift() ?? null,
+      kill: () => {},
+    });
+
+    a.revive = async () => proc;
+
+    return { proc, written };
+  };
+
+  {
+    // The tail needs a CLI started again on the transcript: the same step goes on in the new one.
+    const { a, queue, written, proc } = make({ subagentCompactNow: true });
+    const next = successor(a);
+    proc.costSoFar = 3;
+    a.requestedCompactions.set("sub", { keep: "next: run the tests", tail: "normal" });
+    proc.rollover = "interrupted";
+
+    a.compactOnCli = async () => {
+      Object.assign(proc, { alive: false, compacting: true });
+
+      return { summary: "SUMMARY" };
+    };
+
+    queue.push(say("before"), stopped);
+    const out = await drain(a);
+
+    assert.equal(out.filter((t) => t === "finish").length, 1, "one step, one finish");
+    assert.match(out.join(""), /before.*carrying on/s);
+    assert.equal(written.length, 1, "nothing more to the ended process");
+    assert.match(next.written[0]!, /compacted at your request[^]*next: run the tests/);
+    assert.equal(next.proc.relayed, proc.relayed, "the turn's own marks move with it");
+    assert.equal(proc.compacting, false);
+    assert.equal(next.proc.busy, false, "released at the step's end");
+  }
+
+  {
+    // Not started again: the turn ends as one that lost its Claude, not as a finished one.
+    const { a, queue, proc } = make({ subagentCompactNow: true });
+    a.revive = async () => undefined;
+    a.requestedCompactions.set("sub", { keep: "", tail: "normal" });
+    proc.rollover = "interrupted";
+
+    a.compactOnCli = async () => {
+      Object.assign(proc, { alive: false });
+
+      return { summary: "SUMMARY" };
+    };
+
+    queue.push(say("half way"), stopped);
+    const failures: Array<string> = [];
+    const reasons: Array<string> = [];
+
+    for await (const chunk of a.stream(userTurn("sub"))) {
+      if (chunk.type === "finish") {
+        reasons.push(chunk.reason.kind);
+        failures.push(chunk.reason.kind === "error" ? chunk.reason.failure.message : "");
+      }
+    }
+
+    assert.deepEqual(reasons, ["error"]);
+    assert.match(failures[0]!, /did not start again after its context was compacted/);
+  }
+
+  {
+    // Claude Code compacted by itself inside the turn: stopped at its next model request, given its
+    // tail, and carried on, with no `/compact` of the plugin's on top.
+    const { a, queue, proc } = make({ subagentCompactNow: true });
+    const next = successor(a);
+    const kept: Array<unknown> = [];
+    const sent: Array<string> = [];
+
+    a.compactOnCli = async () => {
+      throw new Error("must not compact again");
+    };
+
+    a.retainTail = async (id, _where, _proc, inTurn) => {
+      kept.push([id, inTurn, proc.compacting]);
+      a.owedRetention.delete(id);
+      Object.assign(proc, { alive: false });
+    };
+
+    proc.write = (line: string) => {
+      sent.push(line);
+
+      if (JSON.parse(line).request?.subtype === "interrupt") {
+        queue.push(stopped);
+      }
+
+      return true;
+    };
+
+    a.lastTurnOptions.set("sub", { ...userTurn("sub"), sessionId: asSessionId("sub") });
+    a.requestedCompactions.set("sub", { keep: "", tail: "normal" });
+
+    const auto: ClaudeEvent = {
+      type: "system",
+      subtype: "compact_boundary",
+      compact_metadata: { trigger: "auto" },
+    };
+
+    a.acquire = async () => ({
+      prep: {
+        input: buildInput("go", []),
+        spec: fakeSpec({ model: "m" }),
+        cwd: "/tmp",
+        args: [],
+        session: { id: "c1", resuming: true },
+      },
+      proc,
+    });
+    // A CLI that announces its request after the boundary all the same is not stopped twice.
+    queue.push(say("before"), auto, requesting);
+    const out = await drain(a);
+
+    assert.deepEqual(kept, [["sub", true, true]]);
+    assert.equal(a.requestedCompactions.has("sub"), false, "a request it came ahead of is spent");
+    assert.equal(sent.length, 2, "the task's prompt and the interrupt");
+    assert.match(next.written[0]!, /Your context was compacted, in the middle of your task/);
+    assert.ok(out.join("").includes("carrying on"));
+  }
+
+  {
+    // Owed only a tail, a CLI with a line queued or a task running is not stopped for it yet.
+    const { a, queue, written, proc } = make({ subagentCompactNow: true });
+    a.lastTurnOptions.set("sub", { ...userTurn("sub"), sessionId: asSessionId("sub") });
+    a.owedRetention.set("sub", { cwd: "/tmp", claudeId: "c1" });
+
+    a.settleRetention = async () => {};
+
+    proc.rollover = "armed";
+    proc.steerPending = true;
+    queue.push(requesting, say("done"), ok);
+    await drain(a);
+    assert.equal(written.length, 1, "no interrupt");
+    assert.equal(a.owedRetention.has("sub"), true);
+  }
+
   {
     // A compaction that could not run still carries the task on, and says so.
     const { a, queue, written, proc } = make({ subagentCompactNow: true });

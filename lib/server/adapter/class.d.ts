@@ -2050,15 +2050,22 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      *  stop the CLI at its next model request (`stopForRollover`), run `/compact` on it when it answers
      *  and carry the task on (`rolloverCompaction`). Not stopped right here: an interrupt that beats
      *  the results makes the CLI refuse them, though the tools ran, and run each line it holds queued
-     *  as a turn of its own ahead of `/compact` (probed on 2.1.355). */
+     *  as a turn of its own ahead of `/compact` (probed on 2.1.355). Also for a verbatim tail still
+     *  owed: a subagent's next turn, where a chat's is put back, may never come. */
     armRollover(sessionId: string, proc: ClaudeProcess): void;
+    /** Whether a turn's CLI, at a model request, can be ended and started again for the verbatim tail
+     *  it is owed: nothing of its own is lost (a task, a line it holds queued, a reply already under
+     *  way), and it can be started again. */
+    private canRestartInTurn;
     /** The CLI is asking the model again, so the tool results and its queued lines are in: stop it for
      *  an armed compaction. When the interrupt cannot be written, the stored text waits for an
      *  automatic compaction. */
     private stopForRollover;
     /** The turn's CLI answered the interrupt `stopForRollover` sent: run `/compact` on it, with what the
-     *  subagent asked to keep, and say how the task goes on. The prompt that follows opens a new CLI
-     *  turn, read by the same step, so the parent sees one long answer. */
+     *  subagent asked to keep, unless it already compacted by itself, put the verbatim tail back and
+     *  say how the task goes on. The prompt that follows opens a new CLI turn, read by the same step,
+     *  so the parent sees one long answer. The tail needs a CLI started again on the transcript, so
+     *  `proc` answers with the process the turn goes on with. */
     private rolloverCompaction;
     /** Ask the CLI to stop what it is running; it answers with a result and stays alive. False when
      *  the request could not be written. With `over`, the CLI has already sent its turn's result: an
@@ -2269,10 +2276,11 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
      * the next turn's `--resume` loads the summary followed by those rows. The live process holds
      * only the summary and its last round, so the edit is made only once it has exited. Left owed
      * while the CLI is busy (mid-turn, output of its own queued, or a background task that ending it
-     * would end), for the next turn's start (`settleRetention`). Never throws; every outcome goes to
-     * resume.log.
+     * would end), for the next turn's start (`settleRetention`). `inTurn`: the caller is the turn
+     * reading the CLI, just stopped, and starts it again (`rolloverCompaction`). Never throws; every
+     * outcome goes to resume.log.
      */
-    retainTail(sessionId: string, where: Retention, proc?: ClaudeProcess | undefined): Promise<void>;
+    retainTail(sessionId: string, where: Retention, proc?: ClaudeProcess | undefined, inTurn?: boolean): Promise<void>;
     /** A verbatim tail owed since a compaction inside a turn: kept now, at the next turn's start,
      *  before anything is written to the CLI. */
     settleRetention(sessionId: string): Promise<void>;

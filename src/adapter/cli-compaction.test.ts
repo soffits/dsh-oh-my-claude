@@ -1054,6 +1054,35 @@ const compactingCli = (path: string) => {
   assert.match(await resumeLog(), /compaction s1: verbatim tail kept the newest 2 rows/);
 }
 
+// In a subagent's turn the process is busy by design: the tail is put back at once all the same, and
+// what dsh sends until the turn has its new process waits in dsh's inbox.
+{
+  const { a, path } = await retaining(1_000_000, { compactTailShort: 150 });
+  const { proc, killed } = compactingCli(path);
+  proc.busy = true;
+  a.processes.set(registryKey(a.providerId, "s1"), proc);
+  a.requestedCompactions.set("s1", { keep: "", tail: "short" });
+  assert.deepEqual(await a.compactOnCli("s1", undefined, true), { summary: "fresh summary" });
+  a.clearIdle("s1"); // the turn's own, left running for it
+  assert.equal(killed(), true);
+  assert.equal(proc.compacting, true);
+  assert.equal(a.owedRetention.has("s1"), false);
+  assert.deepEqual(await keptRows(path), ["u3", "a3"]);
+}
+
+// A line the CLI still holds would go down with it, so the tail stays owed.
+{
+  const { a, path } = await retaining(150);
+  const { proc, killed } = compactingCli(path);
+  proc.busy = true;
+  proc.steerPending = true;
+  a.processes.set(registryKey(a.providerId, "s1"), proc);
+  await a.compactOnCli("s1", undefined, true);
+  a.clearIdle("s1"); // the turn's own, left running for it
+  assert.equal(killed(), false);
+  assert.equal(a.owedRetention.has("s1"), true);
+}
+
 // A budget the CLI's own last round already fills: `/compact` with only the people section, and the CLI keeps its process.
 {
   const { a, path } = await retaining(10);

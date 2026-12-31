@@ -1,9 +1,10 @@
 import type { CompactionService } from "./dsh.js";
 /** dsh's own default: the newest 16% of the window stays verbatim (`dsh-compaction-basic`). */
 export declare const DEFAULT_RETAIN_RATIO = 0.16;
-/** How much of the transcript's end to read for a `budget`-token tail. Rows past it are not seen,
- *  which only keeps the tail shorter. */
-export declare const retentionSpan: (budget: number) => number;
+/** How much of the transcript's end one retention reads: an SSH read buffers at most 8 MB. Not sized
+ *  by the budget: the CLI's own records and attached files' base64 sit between the messages, in no
+ *  proportion to their tokens, and a read that ends too early cuts the tail short. */
+export declare const RETENTION_READ: number;
 /** Retention settings as dsh's compaction service holds them, global and per model. */
 export type RetentionSettings = NonNullable<CompactionService["config"]>;
 /**

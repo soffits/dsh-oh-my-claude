@@ -6,7 +6,6 @@ import {
   DEFAULT_RETAIN_RATIO,
   estimateTokens,
   retainBudget,
-  retentionSpan,
   summaryInstructions,
   widenPreserved,
 } from "./compact-retain.js";
@@ -76,10 +75,6 @@ assert.equal(estimateTokens("abcdefgh"), 2);
 assert.equal(estimateTokens("你好世界"), 4);
 
 assert.equal(estimateTokens(""), 0);
-
-assert.ok(retentionSpan(160_000) > 160_000 * 4, "reads well past the tail's text");
-
-assert.ok(retentionSpan(10_000_000) <= 6 * 1024 * 1024, "within one SSH read");
 
 /** A transcript written the way Claude Code writes one: a parent chain of rows. */
 function transcript() {
@@ -207,6 +202,57 @@ const after = t.jsonl();
   const original = after.slice(edit.start, edit.end);
   assert.equal(JSON.parse(original).subtype, "compact_boundary", "the range is the boundary line");
   assert.equal(edit.kept, kept.length);
+}
+
+// Parallel tool calls: each result hangs off its own call's row, so only one is on the way back from
+// the newest row. The others are found beside it and kept with it, and later cuts still count.
+{
+  const p = transcript();
+  p.prompt("p1");
+  p.reply("m1", [p.text("a1")]);
+  const ask = p.prompt("p2");
+  const [callA, callB] = p.reply("m2", [p.call("ta"), p.call("tb")]);
+  const resultB = p.result("tb");
+  const resultA = p.result("ta");
+  p.rows.at(-1)!.parentUuid = callA;
+  // A second copy of a call and its result under other ids, and a call nothing answered: a request
+  // with either would be refused.
+  p.rows.push(
+    { ...p.rows.find((r) => r.uuid === callB), uuid: "copy-call" },
+    { ...p.rows.find((r) => r.uuid === resultB), uuid: "copy-result", parentUuid: "copy-call" },
+    {
+      type: "assistant",
+      uuid: "open-call",
+      parentUuid: callA,
+      message: { id: "m2", role: "assistant", content: [p.call("tc")] },
+    },
+  );
+  // The conversation goes on from the result written last: the second call and its result are aside.
+  const [next] = p.reply("m3", [p.text("a3")]);
+  const last = p.prompt("p3");
+  const [end] = p.reply("m4", [p.text("a4")]);
+  p.compact([end!], "sum1");
+
+  const keptAt = (budget: number): Array<string> => {
+    const edit = widenPreserved(p.jsonl(), budget);
+
+    if (edit.kind !== "edit") {
+      return [];
+    }
+
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the line this test just made
+    const row = JSON.parse(edit.line) as {
+      compactMetadata: { preservedMessages: { uuids: Array<string> } };
+    };
+
+    return row.compactMetadata.preservedMessages.uuids;
+  };
+
+  assert.deepEqual(keptAt(1_000_000), [ask, callA, callB, resultB, resultA, next, last, end]);
+
+  const cuts = new Set(Array.from({ length: 400 }, (_, i) => keptAt(i * 5)[0]));
+  assert.ok(cuts.has(last) && cuts.has(next), "a tail can start after the parallel calls");
+  assert.ok(!cuts.has(callB) && !cuts.has(resultA) && !cuts.has(resultB), "never inside them");
 }
 
 // Every budget cuts where the API takes it: at a prompt or an assistant message's first row with
