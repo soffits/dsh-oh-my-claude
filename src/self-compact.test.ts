@@ -165,6 +165,9 @@ assert.equal(
   assert.match(tool.description, /last tool call of the turn/);
   assert.match(tool.description, /never a reason to shorten, hurry or hand off/);
   assert.match(tool.description, /does not reset tone or reply language/);
+  assert.match(tool.description, /When to compact is yours to decide/);
+  assert.match(tool.description, /you need not wait for them/);
+  assert.match(compactTool(async () => "", true).description, /When to compact is yours to decide/);
   assert.equal(await tool.execute({ keep: "  x  " }, { agent: "a1" }), "ok");
   assert.equal(await tool.execute({ tail: "short" }, { agent: "a1" }), "ok");
   assert.deepEqual(seen, [
