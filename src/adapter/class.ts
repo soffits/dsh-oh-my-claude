@@ -44,7 +44,7 @@ import {
   estimateTokens,
   summaryInstructions,
   retainBudget,
-  retentionSpan,
+  RETENTION_READ,
   widenPreserved,
 } from "../compact-retain.js";
 import {
@@ -10746,15 +10746,29 @@ export class ClaudeCodeAdapter extends LlmAdapter {
    *  stop the CLI at its next model request (`stopForRollover`), run `/compact` on it when it answers
    *  and carry the task on (`rolloverCompaction`). Not stopped right here: an interrupt that beats
    *  the results makes the CLI refuse them, though the tools ran, and run each line it holds queued
-   *  as a turn of its own ahead of `/compact` (probed on 2.1.355). */
+   *  as a turn of its own ahead of `/compact` (probed on 2.1.355). Also for a verbatim tail still
+   *  owed: a subagent's next turn, where a chat's is put back, may never come. */
   armRollover(sessionId: string, proc: ClaudeProcess): void {
     if (!this.config.subagentCompactNow || !this.isSubagentSession(sessionId)) {
       return;
     }
 
-    if (this.requestedCompactions.has(sessionId)) {
+    if (this.requestedCompactions.has(sessionId) || this.owedRetention.has(sessionId)) {
       proc.rollover ??= "armed";
     }
+  }
+
+  /** Whether a turn's CLI, at a model request, can be ended and started again for the verbatim tail
+   *  it is owed: nothing of its own is lost (a task, a line it holds queued, a reply already under
+   *  way), and it can be started again. */
+  private canRestartInTurn(sessionId: string, proc: ClaudeProcess): boolean {
+    return (
+      this.lastTurnOptions.has(sessionId) &&
+      !this.terminalSync &&
+      !proc.steerPending &&
+      !proc.hasTurnOutput() &&
+      !this.liveTasksFor(sessionId).some((t) => t.endedAt === undefined)
+    );
   }
 
   /** The CLI is asking the model again, so the tool results and its queued lines are in: stop it for
@@ -10765,40 +10779,92 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       return;
     }
 
-    const wanted = this.requestedCompactions.has(sessionId);
+    const asked = this.requestedCompactions.has(sessionId);
+    const owed = this.owedRetention.has(sessionId);
+
+    // Only the tail is wanted: asked again at the next model request.
+    if (!asked && owed && !this.canRestartInTurn(sessionId, proc)) {
+      return;
+    }
+
+    const wanted = asked || owed;
     proc.rollover = wanted && this.interruptCli(proc) ? "interrupted" : undefined;
   }
 
   /** The turn's CLI answered the interrupt `stopForRollover` sent: run `/compact` on it, with what the
-   *  subagent asked to keep, and say how the task goes on. The prompt that follows opens a new CLI
-   *  turn, read by the same step, so the parent sees one long answer. */
+   *  subagent asked to keep, unless it already compacted by itself, put the verbatim tail back and
+   *  say how the task goes on. The prompt that follows opens a new CLI turn, read by the same step,
+   *  so the parent sees one long answer. The tail needs a CLI started again on the transcript, so
+   *  `proc` answers with the process the turn goes on with. */
   private async rolloverCompaction(sessionId: string, proc: ClaudeProcess, signal?: AbortSignal) {
     const ask = this.requestedCompactions.get(sessionId);
+    const owed = this.owedRetention.get(sessionId);
     proc.rollover = undefined;
+    let next: ClaudeProcess | undefined = proc;
+    let why: string | undefined;
 
-    // The request stays until the compaction is done: `/compact` takes its keep text and tail from it.
-    const outcome = await this.compactOnCli(sessionId, signal, true).finally(() => {
-      this.requestedCompactions.delete(sessionId);
-    });
+    try {
+      if (ask) {
+        // The request stays until the compaction is done: `/compact` takes its keep text and tail
+        // from it.
+        const outcome = await this.compactOnCli(sessionId, signal, true).finally(() => {
+          this.requestedCompactions.delete(sessionId);
+        });
 
-    const compacted = "summary" in outcome;
+        why = "summary" in outcome ? undefined : outcome.why;
 
-    if (compacted && outcome.summary !== undefined) {
-      this.pendingCompactions.set(sessionId, outcome.summary);
+        if ("summary" in outcome && outcome.summary !== undefined) {
+          this.pendingCompactions.set(sessionId, outcome.summary);
+        }
+
+        await trace(
+          join(this.stateDir, "resume.log"),
+          `compaction ${sessionId}: ${why === undefined ? "ran /compact inside the subagent's turn" : `not run inside the subagent's turn: ${why}`}`,
+        );
+      } else if (owed) {
+        // What dsh sends meanwhile stays in its inbox, as during `/compact`.
+        proc.compacting = true;
+        await this.retainTail(sessionId, owed, proc, true);
+      }
+
+      if (!proc.alive && !signal?.aborted) {
+        next = await this.revive(sessionId, signal);
+      }
+    } finally {
+      proc.compacting = false;
     }
 
-    await trace(
-      join(this.stateDir, "resume.log"),
-      `compaction ${sessionId}: ${compacted ? "ran /compact inside the subagent's turn" : `not run inside the subagent's turn: ${outcome.why}`}`,
-    );
-
-    const text = rolloverPrompt(ask?.keep ?? "", compacted ? undefined : outcome.why);
-
-    if (!proc.write(buildInput(text, []))) {
-      return { compacted, resumed: false };
+    if (!next) {
+      // What the failed step names (`exitText`); `revive` logged why.
+      proc.stderr = "Claude Code did not start again after its context was compacted";
     }
 
-    return { compacted, resumed: true };
+    if (next && next !== proc) {
+      // The turn goes on in the new process: what this one was told and asked is that one's now.
+      next.prep = proc.prep;
+      next.dshIds = proc.dshIds;
+      next.dshCalls = proc.dshCalls;
+      next.relayed = proc.relayed;
+      next.sent = proc.sent;
+      // Measured from here, the turn's cost takes in what the stopped process spent on it.
+      next.costSoFar = proc.costSoFar;
+      next.apiMsSoFar = proc.apiMsSoFar;
+      next.totalsUnknown = proc.totalsUnknown;
+      next.busy = true;
+      next.turnsRead++;
+      next.lastUsed = Date.now();
+      this.publishProcesses();
+      await trace(
+        join(this.stateDir, "resume.log"),
+        `compaction ${sessionId}: ${next.alive ? "Claude Code started again inside the turn" : "Claude Code did not start again"}`,
+      );
+    }
+
+    const text = rolloverPrompt(ask, why);
+
+    const resumed = next?.alive === true && !signal?.aborted && next.write(buildInput(text, []));
+
+    return { asked: ask !== undefined, compacted: why === undefined, resumed, proc: next ?? proc };
   }
 
   /** Ask the CLI to stop what it is running; it answers with a result and stays alive. False when
@@ -11131,15 +11197,19 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       return;
     }
 
-    const { prep, proc } = cont.proc
+    const taken = cont.proc
       ? { prep: requirePrep(cont.proc), proc: cont.proc }
       : await this.acquire(options, forceFresh);
 
-    if (proc === null) {
+    if (taken.proc === null) {
       yield* this.oneShot(options);
 
       return;
     }
+
+    const { prep } = taken;
+    // Another process takes over mid-turn when a compaction puts its verbatim tail back.
+    let proc: ClaudeProcess = taken.proc;
 
     // The turn's only waits before it marks the process busy. acquire() claimed the process, and
     // the spawn cap and idle reaper skip a claimed one, so a failure here hands the claim back.
@@ -11722,12 +11792,27 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     const publishCompacted = () => this.publishCompacted(options.sessionId);
 
     // Bound here: `dispatch` is a plain generator function, so `this` is not the adapter inside it.
+    const stopForRollover = () => this.stopForRollover(options.sessionId, proc);
+
     const compactSummary = async (meta: BoundaryMeta | undefined) => {
       const pre = Number(meta?.pre_tokens);
       const preTokens = Number.isFinite(pre) ? pre : undefined;
 
       if (prep.session?.id) {
-        this.owedRetention.set(options.sessionId, { cwd: prep.cwd, claudeId: prep.session.id });
+        // A subagent's own request this one came ahead of is spent on it, its tail included.
+        const ask = this.isSubagentSession(options.sessionId)
+          ? this.requestedCompactions.get(options.sessionId)
+          : undefined;
+
+        this.owedRetention.set(options.sessionId, {
+          cwd: prep.cwd,
+          claudeId: prep.session.id,
+          budget: ask && (await this.tailBudget(options.sessionId, ask.tail)),
+        });
+        // The CLI's compaction hooks have been answered by this frame, and it goes on to the model
+        // with no `requesting` of its own (probed on 2.1.358): the moment to stop is now.
+        this.armRollover(options.sessionId, proc);
+        stopForRollover();
       }
 
       const summary = await this.compactSummary(prep.cwd, prep.session?.id, preTokens);
@@ -11745,8 +11830,6 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       proc.rollover = undefined;
       this.requestedCompactions.delete(options.sessionId);
     };
-
-    const stopForRollover = () => this.stopForRollover(options.sessionId, proc);
 
     const rolloverCompaction = () =>
       this.rolloverCompaction(options.sessionId, proc, options.signal);
@@ -11832,12 +11915,25 @@ export class ClaudeCodeAdapter extends LlmAdapter {
           dropRollover();
         } else {
           const result = await rolloverCompaction();
+          proc = result.proc;
+
+          // Ended for its tail and not started again: the turn has no Claude left to go on with.
+          if (!proc.alive) {
+            return "ended";
+          }
 
           if (result.resumed) {
-            yield* tr.wholeBlock(
-              "reasoning",
-              result.compacted ? serverText("compactedInTurn") : serverText("compactNotRunInTurn"),
-            );
+            rearmIdle();
+
+            // The CLI's own compaction has its line already.
+            if (result.asked) {
+              yield* tr.wholeBlock(
+                "reasoning",
+                result.compacted
+                  ? serverText("compactedInTurn")
+                  : serverText("compactNotRunInTurn"),
+              );
+            }
 
             return "continue";
           }
@@ -13198,13 +13294,11 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       ms: Number.isFinite(took) ? took : started === undefined ? undefined : Date.now() - started,
     });
 
-    if (!ask?.filed) {
-      return;
-    }
-
-    if (subagent) {
+    // A subagent's request is done with this one, unless its text could not be filed for the hooks:
+    // a `/compact` on top would summarize the summary.
+    if (subagent && (ask?.filed || ask?.keep === "")) {
       this.requestedCompactions.delete(sessionId);
-    } else {
+    } else if (ask?.filed) {
       ask.putBack = true;
     }
   }
@@ -13409,7 +13503,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       signal?.removeEventListener("abort", onAbort);
       proc.busy = inTurn;
       this.publishProcesses();
-      proc.compacting = false;
+      // In a turn the tail is still to be put back, and what dsh sends meanwhile stays in its inbox.
+      proc.compacting = inTurn;
       proc.lastUsed = Date.now();
     }
 
@@ -13442,7 +13537,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       tailLevel: ask?.tail,
     });
 
-    await this.retainTail(sessionId, { ...where, budget }, proc);
+    await this.retainTail(sessionId, { ...where, budget }, proc, inTurn);
 
     return summary === undefined
       ? { why: "Claude Code compacted, but its summary is not in the transcript" }
@@ -13552,7 +13647,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         return undefined;
       }
 
-      const text = await readFromAt(loc.box, loc.path, Math.max(0, size - retentionSpan(budget)));
+      const text = await readFromAt(loc.box, loc.path, Math.max(0, size - RETENTION_READ));
 
       return { ...loc, size, text };
     } catch (error) {
@@ -13568,13 +13663,15 @@ export class ClaudeCodeAdapter extends LlmAdapter {
    * the next turn's `--resume` loads the summary followed by those rows. The live process holds
    * only the summary and its last round, so the edit is made only once it has exited. Left owed
    * while the CLI is busy (mid-turn, output of its own queued, or a background task that ending it
-   * would end), for the next turn's start (`settleRetention`). Never throws; every outcome goes to
-   * resume.log.
+   * would end), for the next turn's start (`settleRetention`). `inTurn`: the caller is the turn
+   * reading the CLI, just stopped, and starts it again (`rolloverCompaction`). Never throws; every
+   * outcome goes to resume.log.
    */
   async retainTail(
     sessionId: string,
     where: Retention,
     proc = this.processFor(sessionId),
+    inTurn = false,
   ): Promise<void> {
     const note = (line: string) =>
       trace(join(this.stateDir, "resume.log"), `compaction ${sessionId}: verbatim tail ${line}`);
@@ -13588,7 +13685,9 @@ export class ClaudeCodeAdapter extends LlmAdapter {
 
     const tasks = this.liveTasksFor(sessionId).some((t) => t.endedAt === undefined);
 
-    if (proc?.alive && (cliMidTurn(proc) || proc.hasTurnOutput() || tasks)) {
+    const midTurn = proc !== undefined && (inTurn ? proc.steerPending : cliMidTurn(proc));
+
+    if (proc?.alive && (midTurn || proc.hasTurnOutput() || tasks)) {
       this.owedRetention.set(sessionId, where);
 
       // Asked again at every step of a turn, so said once.

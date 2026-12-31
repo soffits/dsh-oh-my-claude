@@ -28,7 +28,9 @@
 //       back once beside the kept text, then not at all
 //   s14 deepseek-flash picked after a list was written: dsh's copy is compacted, and the list is in
 //       the switched request, once
-// s2, s7, s8, s9 and s11 to s14 mount a web server, the session controller and what it needs, so the plugin's MCP
+//   s15 Claude Code compacts a forked subagent on its own mid-task: it is started again with the
+//       verbatim tail inside the turn, which finishes the task
+// s2, s7, s8, s9 and s11 to s15 mount a web server, the session controller and what it needs, so the plugin's MCP
 // bridge comes up and Claude can call dsh tools. It spends tokens, on haiku and in s4 and s6 on
 // sonnet. dsh loads `lib/`, so run `bun run build` first.
 //
@@ -1403,6 +1405,11 @@ const SCENARIOS: Array<Scenario> = [
         log.join(" | "),
       );
       check(
+        "s11 the tail was kept before the task went on",
+        count(log, "verbatim tail kept") === 1 && count(log, "started again inside the turn") === 1,
+        log.join(" | "),
+      );
+      check(
         "s11 the task went on in the same turn",
         rest.length === 0,
         `${rest.length} more turns`,
@@ -1437,6 +1444,61 @@ const SCENARIOS: Array<Scenario> = [
         lists.flat().length === 1 &&
           lists[0]?.[0]?.includes("OPEN-CHILD count the herons") === true,
         JSON.stringify(lists),
+      );
+
+      return undefined;
+    },
+  },
+  {
+    name: "s15",
+    ratio: 0.7,
+    retain: 15_000,
+    env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000" },
+    bridge: true,
+    disallow: OWN_AGENTS,
+    isolate: true,
+    plugin: ["subagentCompactNow: true"],
+    open: true,
+    oneProcess: false,
+    steps: async ({ prompt, home, sessionId }) => {
+      await prompt(
+        `Call the mcp__dsh__subagent_fork tool exactly once with description "auto compact check" and prompt "Read part1.txt, then part2.txt, in the current directory with your Read tool, 300 lines per call (limit 300, offset 1, 301, 601, 901, 1201), one call at a time, each after the last one answered: ten calls. Do not stop in between. Then reply with exactly: DONE-AFTER-AUTO". Do not wait for it and call no other tool. Then reply with exactly: OK`,
+      );
+      await waitFor(() => {
+        const child = childOf(sessionLogs(home), sessionId)?.[1] ?? [];
+        const own = ownTurns(child)[0];
+
+        return own !== undefined && turnEnd(child, own) !== undefined;
+      }, 300_000);
+      await sleep(5000);
+    },
+    verify: (v) => {
+      const entry = childOf(v.logs, v.sessionId);
+
+      if (!entry) {
+        return unmet("s15 child", "no child session of the parent");
+      }
+
+      const [childId, child] = entry;
+      const log = routeLog(v.state, childId);
+
+      if (count(log, '"trigger":"worker-auto"') === 0) {
+        return unmet("s15 Claude Code compacted the child", log.join(" | ") || "no compaction");
+      }
+
+      check(
+        "s15 the tail was put back inside the turn",
+        count(log, "verbatim tail kept") > 0 && count(log, "started again inside the turn") > 0,
+        log.join(" | "),
+      );
+      check(
+        "s15 the same turn finished the task",
+        ownTurns(child).length === 1 &&
+          child.some(
+            (e) =>
+              e.type === "assistant/message" && JSON.stringify(e.data).includes("DONE-AFTER-AUTO"),
+          ),
+        `${ownTurns(child).length} turns`,
       );
 
       return undefined;
