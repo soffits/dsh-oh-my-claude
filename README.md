@@ -102,7 +102,8 @@ dsh ships prereleases only and moves client APIs between them, so every release 
 
 | Plugin | Runs on dsh | Tested on dsh | npm tag |
 | --- | --- | --- | --- |
-| 1.8.3 | 0.3.0-alpha.1 through 0.4.0-rc.1 | 0.4.0-rc.1 | `latest` |
+| 1.9.0 | 0.3.0-alpha.1 through 0.4.1-alpha.1 | 0.4.1-alpha.1 | `latest` |
+| 1.8.3 | 0.3.0-alpha.1 through 0.4.0-rc.1 | 0.4.0-rc.1 | `dsh-0.4.0` |
 | 1.7.6 | 0.2.3-alpha.3 through 0.2.3-alpha.4 | 0.2.3-alpha.4 | `dsh-0.2.3` |
 | 1.7.1 | 0.2.2-alpha.2 through 0.2.3-alpha.2 | 0.2.3-alpha.2 | none, install `dsh-oh-my-claude@1.7.1` |
 | 1.6.10 | 0.2.2-alpha.2 through 0.2.2-rc.5 | 0.2.2-rc.5 | `dsh-0.2.2` |
