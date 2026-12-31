@@ -71,6 +71,10 @@ export declare class MemoryGate {
      * in the queue included; that spawn is not recorded.
      */
     admit(settings: MemoryGateSettings, signal?: AbortSignal, onWait?: (waiting: boolean) => void): Promise<Admission>;
+    /** Whether a spawn asked for now would be let in at once. Records and waits for nothing. */
+    hasRoom(settings: MemoryGateSettings): Promise<boolean>;
+    /** What is left of `free` once the recent spawns and the one asking now have grown. */
+    private leftOf;
     /** The check loop for the admission at the head of the queue, asked for at `start`. */
     private check;
 }

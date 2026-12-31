@@ -78,3 +78,16 @@ export type BoundaryEdit = {
  * there is no summary row to anchor to.
  */
 export declare function widenPreserved(text: string, budget: number): BoundaryEdit;
+/** The rows the last compaction was meant to keep and did not, oldest first, each as its line in the
+ *  transcript, and how many tokens short of the amount the kept ones are. */
+export type UnkeptTail = {
+    rows: Array<string>;
+    short: number;
+};
+/**
+ * What of the newest `budget` tokens before the last compaction is not in the context after it. By
+ * tokens alone: the row that crosses the budget counts in, and a compaction further back does not end
+ * the stretch, since here nothing has to be a point the API accepts. Undefined when `text` holds no
+ * compaction or not the row it followed.
+ */
+export declare function unkeptTail(text: string, budget: number): UnkeptTail | undefined;

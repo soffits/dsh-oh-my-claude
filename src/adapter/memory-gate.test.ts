@@ -40,6 +40,21 @@ function clock() {
   assert.deepEqual(await gate.admit(SETTINGS), { kind: "ok" });
 }
 
+// Asked without a wait: the same sum, and nothing recorded by asking.
+{
+  const c = clock();
+  let free = 3700;
+  const gate = new MemoryGate(async () => free, 1, c.now);
+  assert.equal(await gate.hasRoom(SETTINGS), true);
+  assert.equal(await gate.hasRoom(SETTINGS), true, "asking takes no room");
+  await gate.admit(SETTINGS);
+  assert.equal(await gate.hasRoom(SETTINGS), false, "the one just let in has not grown yet");
+  c.advance(GROW_MS);
+  free = 3000;
+  assert.equal(await gate.hasRoom(SETTINGS), false);
+  assert.equal(await gate.hasRoom({ ...SETTINGS, reserveMb: 0 }), true, "the gate is off");
+}
+
 // Starts that queue behind one another give up at the limit too, not one limit after the other.
 {
   const c = clock();

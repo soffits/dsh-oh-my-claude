@@ -44,6 +44,7 @@ import { asSessionId } from "./dsh.js";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import type { MessageSource } from "@deepseek-ai/dsh-llm";
 import { loadRelayImages, resolvedAgent } from "./adapter/turn.js";
+import { COMPACT_RECALL } from "./compact-recall.js";
 import { PLAN_REFUSAL, planRefuses } from "./plan-gate.js";
 
 /** The MCP tool `_meta` key Claude Code reads to load a tool up front instead of deferring it. */
@@ -277,7 +278,7 @@ const WAIT_SESSION: ToolSchema = {
 };
 
 /** The bridge's own tools in the order tools/list offers them. */
-const OWN_TOOLS = [OPEN_SESSION, PROMPT_SESSION, WAIT_SESSION];
+const OWN_TOOLS = [OPEN_SESSION, PROMPT_SESSION, WAIT_SESSION, COMPACT_RECALL];
 
 /** A call refused for its arguments. The caller made the mistake, so it gets the message alone:
  *  no stack in the answer, no line in the log. */
@@ -801,6 +802,8 @@ export interface RpcEnv {
   /** prompt_session and wait_session; each is offered only when given, like `open`. */
   prompt?: (args: Record<string, JsonValue>) => Promise<string>;
   wait?: (args: Record<string, JsonValue>) => Promise<string>;
+  /** compact_recall, offered when given. */
+  recall?: ((args: Record<string, JsonValue>) => Promise<string>) | undefined;
   relay?: (
     name: string,
     args: Record<string, JsonValue>,
@@ -840,6 +843,7 @@ export function listedTools({
   open,
   prompt,
   wait,
+  recall,
   hidden = HIDDEN,
   alwaysLoad = false,
   deferTools = [],
@@ -848,6 +852,7 @@ export function listedTools({
     [OPEN_SESSION, open !== undefined],
     [PROMPT_SESSION, prompt !== undefined],
     [WAIT_SESSION, wait !== undefined],
+    [COMPACT_RECALL, recall !== undefined],
   ]);
 
   return bridgedSchemas(tools, agent, hidden)
@@ -926,6 +931,7 @@ export async function handleRpc(msg: JsonRpcRequest, env: RpcEnv): Promise<JsonR
     open,
     prompt,
     wait,
+    recall,
     relay,
     mode,
     hidden = HIDDEN,
@@ -946,6 +952,10 @@ export async function handleRpc(msg: JsonRpcRequest, env: RpcEnv): Promise<JsonR
 
   if (wait) {
     own.set(WAIT_SESSION.name, wait);
+  }
+
+  if (recall) {
+    own.set(COMPACT_RECALL.name, recall);
   }
 
   const reply = (result: JsonRpcResult): JsonRpcReply => ({ jsonrpc: "2.0", id: msg.id, result });
@@ -1114,6 +1124,8 @@ export interface BridgeOptions {
     signal: AbortSignal,
     toolUseId: string | undefined,
   ) => Promise<RelayResult | undefined> | undefined;
+  /** Answers a session's `compact_recall`, which is offered only when given. */
+  recall?: (sessionId: string, args: Record<string, JsonValue>) => Promise<string>;
   /** The permission mode the session's CLI is in right now; feeds the plan-mode gate. */
   mode?: (sessionId: string) => string | undefined;
   /** The Claude Code built-ins a session's CLI is started with (`builtinTools`), which decide the
@@ -1383,6 +1395,7 @@ export function registerMcpBridge(
     log,
     version,
     relay,
+    recall,
     mode,
     builtins,
     dshLoading,
@@ -1498,6 +1511,7 @@ export function registerMcpBridge(
         open: (args) => openSession(host.openHost, agent, args, controller.signal),
         prompt: (args) => promptSession(host.promptHost, agent, args, controller.signal),
         wait: (args) => waitSession(host.openHost, agent, args, controller.signal),
+        recall: recall ? (args) => recall(sessionId, args) : undefined,
         relay: relay
           ? (name, args, signal, toolUseId) => relay(sessionId, name, args, signal, toolUseId)
           : undefined,

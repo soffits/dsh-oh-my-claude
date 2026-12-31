@@ -1010,6 +1010,7 @@ const retaining = async (retainTokens: number, config: Parameters<typeof Config>
   await mkdir(join(path, ".."), { recursive: true });
   await writeFile(path, `${conversation}\n`);
   a.compactSummary = async () => "fresh summary";
+  a.restartBlocked = async () => undefined;
 
   return { a, path };
 };
@@ -1100,7 +1101,7 @@ const compactingCli = (path: string) => {
 
 // A background task would end with the CLI: owed, then kept at a later turn's start once idle.
 {
-  const { a, path } = await retaining(1_000_000);
+  const { a, path } = await retaining(300);
   const { proc, killed } = compactingCli(path);
   a.processes.set(registryKey(a.providerId, "s1"), proc);
   let working = true;
@@ -1121,11 +1122,59 @@ const compactingCli = (path: string) => {
   assert.equal(killed(), false, "the background task keeps running");
   assert.deepEqual(await keptRows(path), ["a3"]);
   assert.equal(a.owedRetention.has("s1"), true);
+  assert.match(a.tailNotes.get("s1") ?? "", /did not \(a background task is running/);
   working = false;
   await a.settleRetention("s1");
+  assert.equal(a.tailNotes.has("s1"), false, "put back before it was heard: nothing to tell");
   assert.equal(killed(), true);
   assert.equal(a.owedRetention.has("s1"), false);
   assert.deepEqual(await keptRows(path), ["u2", "a2", "u3", "a3"], "all but the first exchange");
+}
+
+// A CLI that might not start again is not ended: the session goes on without the tail and is told,
+// and what was meant to be kept can be read back.
+{
+  const { a, path } = await retaining(1_000_000);
+  const { proc, killed } = compactingCli(path);
+  proc.spec = { ...proc.spec, cwd: "/work", sessionId: "claude-1" };
+  a.processes.set(registryKey(a.providerId, "s1"), proc);
+  a.restartBlocked = async () => "there is too little free memory to start Claude Code again";
+  assert.equal(await a.compactionFromCli("s1"), "fresh summary", "the compaction itself stands");
+  assert.equal(killed(), false);
+  assert.equal(a.processFor("s1"), proc);
+  assert.deepEqual(await keptRows(path), ["a3"], "nothing is rewritten under a live CLI");
+  assert.equal(a.owedRetention.has("s1"), false, "not tried again");
+  const page = await a.recallCompacted("s1", { query: "second" });
+  assert.match(page, /5 messages .*; 2 from number 1 on contain "second"/);
+  assert.match(page, /second question[^]*second answer/);
+}
+
+// What could keep it from starting: no `claude` that answers, a login gone since, no free memory.
+{
+  const { a } = await retaining(150);
+  Reflect.deleteProperty(a, "restartBlocked");
+  const cli = join(tempDir("omc-status-"), "claude");
+
+  const answer = async (loggedIn: boolean) => {
+    // The answer is cached per config dir.
+    a.claudeHome = tempDir("omc-status-home-");
+    await writeFile(cli, `#!/bin/sh\necho '{"loggedIn":${loggedIn}}'\n`, { mode: 0o755 });
+    a.config.command = cli;
+  };
+
+  await answer(true);
+  assert.equal(await a.restartBlocked("s1", "/work", false), undefined);
+  assert.match((await a.restartBlocked("s1", "/work", true)) ?? "", /dsh restarted/);
+  a.memoryGate.hasRoom = async () => false;
+  assert.match((await a.restartBlocked("s1", "/work", false)) ?? "", /too little free memory/);
+  Reflect.deleteProperty(a.memoryGate, "hasRoom");
+  await answer(false);
+  assert.match((await a.restartBlocked("s1", "/work", false)) ?? "", /logged out/);
+  a.setLoggedIn(false);
+  assert.equal(await a.restartBlocked("s1", "/work", false), undefined, "never seen logged in");
+  a.claudeHome = tempDir("omc-status-home-");
+  a.config.command = `${cli}-missing`;
+  assert.match((await a.restartBlocked("s1", "/work", false)) ?? "", /would not start again/);
 }
 
 // The terminal mirror reads the transcript by offset: nothing is rewritten under it.

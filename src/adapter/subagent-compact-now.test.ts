@@ -297,7 +297,15 @@ try {
   {
     // Not started again: the turn ends as one that lost its Claude, not as a finished one.
     const { a, queue, proc } = make({ subagentCompactNow: true });
-    a.revive = async () => undefined;
+    let tries = 0;
+    a.restartWaits = [1, 1];
+
+    a.revive = async () => {
+      tries++;
+
+      return undefined;
+    };
+
     a.requestedCompactions.set("sub", { keep: "", tail: "normal" });
     proc.rollover = "interrupted";
 
@@ -319,6 +327,7 @@ try {
     }
 
     assert.deepEqual(reasons, ["error"]);
+    assert.equal(tries, 3);
     assert.match(failures[0]!, /did not start again after its context was compacted/);
   }
 
@@ -378,6 +387,150 @@ try {
     assert.equal(sent.length, 2, "the task's prompt and the interrupt");
     assert.match(next.written[0]!, /Your context was compacted, in the middle of your task/);
     assert.ok(out.join("").includes("carrying on"));
+  }
+
+  /** Runs one turn of a chat in which the CLI compacts, on its own or for a typed `/compact`. */
+  const chatTurn = async (trigger: "auto" | "manual", running = false) => {
+    const { a, queue, proc } = make({});
+    const next = successor(a);
+    const sent: Array<string> = [];
+    const heard: Array<string> = [];
+    a.isSubagentSession = () => false;
+    a.retentionBudget = async () => 1000;
+    a.lastTurnOptions.set("sub", { ...userTurn("sub"), sessionId: asSessionId("sub") });
+    // The chat's own call, which waits for the turn's end.
+    a.requestedCompactions.set("sub", { keep: "later", tail: "normal" });
+    a.compactOnCli = async () => ({ why: "must not compact inside a chat's turn" });
+
+    a.retainTail = async (id, where) => {
+      if (proc.compacting) {
+        a.owedRetention.delete(id);
+        a.tailNotes.set(id, "SOME IS MISSING");
+        Object.assign(proc, { alive: false });
+      } else {
+        a.owedRetention.set(id, where);
+      }
+    };
+
+    if (running) {
+      a.liveTasksFor = () => [
+        {
+          id: "t",
+          description: "",
+          backgrounded: true,
+          status: "running",
+          at: 0,
+          endedAt: undefined,
+        },
+      ];
+
+      a.readForRetention = async () => ({ box: {}, path: "", size: 0, text: lostTail });
+      Object.assign(a.ctx, {
+        agents: {
+          get: () =>
+            fakeAgent({
+              inject: (m) => {
+                heard.push(JSON.stringify(m));
+
+                return true;
+              },
+            }),
+        },
+      });
+    }
+
+    proc.write = (line: string) => {
+      sent.push(line);
+
+      if (JSON.parse(line).request?.subtype === "interrupt") {
+        queue.push(stopped);
+      }
+
+      return true;
+    };
+
+    a.acquire = async () => ({
+      prep: {
+        input: buildInput("go", []),
+        spec: fakeSpec({ model: "m" }),
+        cwd: "/tmp",
+        args: [],
+        session: { id: "c1", resuming: true },
+      },
+      proc,
+    });
+    queue.push(
+      say("before"),
+      { type: "system", subtype: "compact_boundary", compact_metadata: { trigger } },
+      ...(running ? [requesting, requesting, say("without it")] : []),
+      ...(trigger === "manual" || running ? [ok] : []),
+    );
+    const out = await drain(a);
+    await sleep(5);
+
+    return { a, out: out.join(""), sent, next, heard };
+  };
+
+  const lostTail = [
+    {
+      type: "user",
+      uuid: "u1",
+      parentUuid: null,
+      message: { role: "user", content: "words ".repeat(400) },
+    },
+    { type: "system", subtype: "compact_boundary", uuid: "b1", logicalParentUuid: "u1" },
+  ]
+    .map((r) => JSON.stringify(r))
+    .join("\n");
+
+  {
+    // A chat's turn goes on with its tail the same way, whatever the subagent setting; its own
+    // `compact` call stays for the turn's end, and what is missing is told in the same prompt.
+    const { a, out, sent, next } = await chatTurn("auto");
+    assert.equal(sent.length, 2, "the prompt and the interrupt");
+    assert.match(
+      next.written[0]!,
+      /Your context was compacted, in the middle of your task[^]*SOME IS MISSING/,
+    );
+    assert.match(out, /carrying on/);
+    assert.equal(a.requestedCompactions.get("sub")?.keep, "later");
+    assert.equal(a.tailNotes.has("sub"), false, "told once");
+  }
+
+  {
+    // A typed `/compact` is the whole turn: left to end, its tail put back when the next one starts.
+    const { a, sent } = await chatTurn("manual");
+    assert.equal(sent.length, 1, "no interrupt");
+    assert.equal(a.owedRetention.has("sub"), true);
+  }
+
+  {
+    // A background task would end with the CLI: the turn goes on, and hears once what is missing.
+    const { a, out, sent, heard } = await chatTurn("auto", true);
+    assert.equal(sent.length, 1, "no interrupt");
+    assert.match(out, /without it/);
+    assert.equal(heard.length, 1);
+    assert.match(heard[0]!, /a background task is running/);
+    assert.equal(a.owedRetention.has("sub"), true, "still owed once the task is done");
+  }
+
+  {
+    // A notice left from the last turn goes in with the next prompt, once.
+    const { a, queue } = make({});
+    const seen: Array<string> = [];
+    const acquire = a.acquire;
+    a.tailNotes.set("sub", "SOME IS MISSING");
+
+    a.acquire = async (options, fresh) => {
+      seen.push(JSON.stringify(options.messages.at(-1)));
+
+      return acquire(options, fresh);
+    };
+
+    queue.push(say("hi"), ok);
+    await drain(a);
+    assert.match(seen[0]!, /SOME IS MISSING/);
+    assert.equal(a.tailNotes.has("sub"), false);
   }
 
   {
