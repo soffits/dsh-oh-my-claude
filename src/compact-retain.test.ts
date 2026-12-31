@@ -8,9 +8,15 @@ import {
   retainBudget,
   summaryInstructions,
   widenPreserved,
+  unkeptTail,
 } from "./compact-retain.js";
 
 // retainBudget: dsh's own resolution, of the whole window.
+/** With the cap at the budget: nothing goes past it. */
+const widen = (text: string, budget: number, cap = budget) => widenPreserved(text, { budget, cap });
+
+const told = (text: string, budget: number) => compactInstructions(text, { budget, cap: budget });
+
 const opus = { provider: "claude-code", model: "claude-opus-5" };
 
 assert.equal(DEFAULT_RETAIN_RATIO, 0.16);
@@ -105,15 +111,20 @@ function transcript() {
       ),
     text: (label: string) => ({ type: "text", text: words(label) }),
     call: (id: string) => ({ type: "tool_use", id, name: "Bash", input: { command: "ls" } }),
-    result: (id: string) =>
+    result: (id: string, content = "out") =>
       add({
         type: "user",
         message: {
           role: "user",
-          content: [{ type: "tool_result", tool_use_id: id, content: "out" }],
+          content: [{ type: "tool_result", tool_use_id: id, content }],
         },
       }),
     attach: () => add({ type: "attachment", attachment: { type: "date", text: "today" } }),
+    snapshot: (chars: number) =>
+      add({
+        type: "attachment",
+        attachment: { type: "prompt_snapshot", systemPrompt: ["s".repeat(chars)] },
+      }),
     progress: () => add({ type: "progress", data: { tick: 1 } }),
     noise: () => rows.push({ type: "last-prompt", lastPrompt: "x" }),
     compact: (kept: Array<string>, anchor: string) => {
@@ -177,7 +188,7 @@ const after = t.jsonl();
 // Everything since the first exchange fits: kept from the second prompt on, progress left out,
 // the attachment kept, the CLI's own row still last.
 {
-  const edit = widenPreserved(after, 1_000_000);
+  const edit = widen(after, 1_000_000);
   assert.equal(edit.kind, "edit");
 
   if (edit.kind !== "edit") {
@@ -234,7 +245,7 @@ const after = t.jsonl();
   p.compact([end!], "sum1");
 
   const keptAt = (budget: number): Array<string> => {
-    const edit = widenPreserved(p.jsonl(), budget);
+    const edit = widen(p.jsonl(), budget);
 
     if (edit.kind !== "edit") {
       return [];
@@ -261,12 +272,12 @@ const after = t.jsonl();
 {
   const allowed = new Set([p2, m2a, m3, m4, p3, m5]);
   const refused = new Set([m2b, r1, r2, at3]);
-  const full = widenPreserved(after, 1_000_000);
+  const full = widen(after, 1_000_000);
   assert.equal(full.kind, "edit");
   let last = Infinity;
 
   for (let budget = 0; budget <= (full.kind === "edit" ? full.tokens : 0) + 10; budget += 5) {
-    const edit = widenPreserved(after, budget);
+    const edit = widen(after, budget);
 
     if (edit.kind === "skip") {
       continue;
@@ -281,14 +292,142 @@ const after = t.jsonl();
 }
 
 // Too small for anything past the CLI's own last round: left as the CLI wrote it.
-assert.deepEqual(widenPreserved(after, 10), { kind: "skip", why: "Claude Code keeps as much" });
+assert.deepEqual(widen(after, 10), { kind: "skip", why: "Claude Code keeps as much" });
 
-assert.equal(widenPreserved(after, 0).kind, "skip");
+assert.equal(widen(after, 0).kind, "skip");
 
-assert.deepEqual(widenPreserved(before, 1_000_000), {
+assert.deepEqual(widen(before, 1_000_000), {
   kind: "skip",
   why: "no compaction in the transcript's tail",
 });
+
+// The CLI's record of its system prompt is no part of the conversation: however large, it neither
+// ends the kept stretch nor counts as missing from it.
+{
+  const recorded = transcript();
+  recorded.prompt("p1");
+  recorded.reply("m1", [recorded.text("a1")]);
+  const p = recorded.prompt("p2");
+  recorded.snapshot(100_000);
+  const [m] = recorded.reply("m2", [recorded.text("a2")]);
+  recorded.compact([m ?? ""], "sum1");
+  const edit = widen(recorded.jsonl(), 1000);
+  assert.ok(edit.kind === "edit" && edit.tokens < 1000);
+  assert.equal(JSON.parse(edit.line).compactMetadata.preservedMessages.uuids[0], p);
+  assert.ok((unkeptTail(recorded.jsonl(), 1000)?.short ?? 1000) < 500);
+}
+
+// The cut that keeps closest to the budget wins, over it or under, never past the cap. A newest round
+// past the cap is kept with its tool results shortened, and the original rows stay in the transcript
+// for `compact_recall`.
+{
+  const log = Array.from({ length: 400 }, (_, i) => `log line ${i}: "quoted" lorem ipsum`).join(
+    "\n",
+  );
+
+  const cost = estimateTokens(JSON.stringify(log)); // about 4,500 tokens
+
+  /** One exchange, then a round for each entry: its calls, answered by the texts it lists. */
+  const reading = (...rounds: Array<Array<string>>) => {
+    const r = transcript();
+    r.prompt("p1");
+    r.reply("m1", [r.text("a1")]);
+    let last = "";
+
+    const firsts = rounds.map((texts, n) => {
+      const calls = texts.map((_, i) => r.call(`c${n}-${i}`));
+      const [first] = r.reply(`round${n}`, calls);
+
+      for (const [i, text] of texts.entries()) {
+        last = r.result(`c${n}-${i}`, text);
+      }
+
+      return first;
+    });
+
+    r.compact([last], "sum1");
+
+    return { text: r.jsonl(), firsts };
+  };
+
+  /** What is written over the boundary row, and the kept list in it. */
+  const keptBy = (edit: ReturnType<typeof widenPreserved>) => {
+    assert.ok(edit.kind === "edit");
+    const lines = edit.line.split("\n");
+    const { compactMetadata } = JSON.parse(lines.at(-1) ?? "");
+
+    return { edit, copies: lines.slice(0, -1), first: compactMetadata.preservedMessages.uuids[0] };
+  };
+
+  // Over or under, whichever is closer.
+  const three = reading([log], [log], [log]);
+
+  for (const [budget, round] of [
+    [cost * 1.7, 1],
+    [cost * 1.3, 2],
+    [cost * 2.7, 0],
+    [cost * 0.1, 2],
+  ] as const) {
+    const { edit, first } = keptBy(widen(three.text, budget, 70_000));
+    assert.equal(first, three.firsts[round], `a budget of ${budget / cost} rounds`);
+    assert.equal(edit.trimmed, 0);
+  }
+
+  assert.equal(keptBy(widen(three.text, cost * 1.7, cost * 1.9)).first, three.firsts[2], "the cap");
+
+  // A small newest round does not leave out the long one before it.
+  const small = reading([log], ["out"]);
+  assert.equal(keptBy(widen(small.text, cost * 0.8, 70_000)).first, small.firsts[0]);
+
+  // Only the newest round past the budget: whole up to the cap, trimmed past it.
+  const one = reading([log]);
+  const whole = keptBy(widen(one.text, 1000, 10_000));
+  assert.ok(whole.first === one.firsts[0] && whole.edit.tokens > cost);
+  assert.deepEqual([whole.copies.length, whole.edit.trimmed], [0, 0]);
+
+  const cut = keptBy(widenPreserved(one.text, { budget: 1000, cap: 2000, recall: true }));
+  assert.equal(cut.first, one.firsts[0]);
+  assert.ok(cut.edit.tokens > 1800 && cut.edit.tokens <= 2000, `${cut.edit.tokens}: up to the cap`);
+  assert.equal(cut.edit.trimmed, 1);
+
+  // Claude Code keeping that round by itself changes neither.
+  const own = one.text.replace(
+    /"uuids":\["(\w+)"\]/,
+    (_, last) => `"uuids":${JSON.stringify([one.firsts[0], last])}`,
+  );
+
+  assert.equal(widen(own, 1000, 10_000).kind, "skip");
+  assert.equal(keptBy(widen(own, 1000, 2000)).edit.trimmed, 1);
+
+  // The copy is the same row under the same id, still the answer to its call.
+  const original = one.text.split("\n").find((l) => l.includes("log line 0:")) ?? "";
+  const copy = JSON.parse(cut.copies[0] ?? "");
+  const shown: string = copy.message.content[0].content;
+  copy.message.content[0].content = log;
+  assert.deepEqual(copy, { ...JSON.parse(original), trimmedCopy: true });
+  assert.ok(
+    shown.startsWith("log line 0:") && shown.endsWith('log line 399: "quoted" lorem ipsum'),
+  );
+  assert.match(shown, /\n\[… about \d+ tokens cut here .*; compact_recall returns it whole …\]\n/);
+
+  // Read back whole.
+  const written = one.text.replace(/^.*compact_boundary.*$/m, () => cut.edit.line);
+  assert.deepEqual(unkeptTail(written, 1000), { rows: [original], short: 0 });
+
+  // Several results come down to one size, and a short one stays as it is.
+  const many = keptBy(widen(reading([log, "short", log]).text, 1000, 4000));
+  assert.equal(many.edit.trimmed, 2);
+  assert.ok(many.edit.tokens > 3700 && many.edit.tokens <= 4000);
+
+  // Too large for another reason than a tool result: left out, as nothing else is shortened.
+  const typed = transcript();
+  typed.prompt("p1");
+  typed.reply("m1", [typed.text("a1")]);
+  typed.reply("m2", [{ type: "text", text: log }]);
+  typed.compact([], "sum1");
+  assert.equal(widen(typed.jsonl(), 1000, 2000).kind, "skip");
+  assert.equal(widen(typed.jsonl(), 1000, 9000).kind, "edit", "under the cap it is kept");
+}
 
 // The CLI kept a row this does not reach: a shape it does not know, left alone.
 {
@@ -298,7 +437,7 @@ assert.deepEqual(widenPreserved(before, 1_000_000), {
   odd.prompt("p2");
   odd.reply("m2", [odd.text("a2")]);
   odd.compact(["elsewhere"], "sum1");
-  assert.deepEqual(widenPreserved(odd.jsonl(), 1_000_000), {
+  assert.deepEqual(widen(odd.jsonl(), 1_000_000), {
     kind: "skip",
     why: "Claude Code kept rows outside the newest stretch",
   });
@@ -317,7 +456,7 @@ assert.deepEqual(widenPreserved(before, 1_000_000), {
     logicalParentUuid: bare.leaf(),
     compactMetadata: { trigger: "auto", preTokens: 5 },
   });
-  assert.equal(widenPreserved(bare.jsonl(), 1_000_000).kind, "skip");
+  assert.equal(widen(bare.jsonl(), 1_000_000).kind, "skip");
 }
 
 // A second compaction keeps nothing from before the first one's summary.
@@ -332,7 +471,7 @@ assert.deepEqual(widenPreserved(before, 1_000_000), {
   const q2 = twice.prompt("q2");
   const [n2] = twice.reply("n2", [twice.text("b2")]);
   twice.compact([n2!], "sum2");
-  const edit = widenPreserved(twice.jsonl(), 1_000_000);
+  const edit = widen(twice.jsonl(), 1_000_000);
   assert.equal(edit.kind, "edit");
 
   const kept: Array<string> =
@@ -345,7 +484,7 @@ assert.deepEqual(widenPreserved(before, 1_000_000), {
 // A cut read off a tail that starts mid-row: the broken first line is skipped.
 {
   const cut = after.slice(after.indexOf(p2) - 40);
-  const edit = widenPreserved(cut, 1_000_000);
+  const edit = widen(cut, 1_000_000);
   assert.equal(edit.kind, "edit");
   assert.equal(
     cut.slice(edit.kind === "edit" ? edit.start : 0).startsWith('{"parentUuid":null'),
@@ -355,13 +494,13 @@ assert.deepEqual(widenPreserved(before, 1_000_000), {
 
 // Instructions name the first kept message, read before the compaction.
 {
-  const text = compactInstructions(before, 1_000_000) ?? "";
+  const text = told(before, 1_000_000) ?? "";
   assert.match(text, /from the user message that begins "p2 lorem ipsum/);
   assert.match(text, /Summarize only what comes before it/);
-  assert.equal(compactInstructions(before, 0), undefined);
-  assert.equal(compactInstructions(before, 10), undefined, "nothing fits: no instructions");
+  assert.equal(told(before, 0), undefined);
+  assert.equal(told(before, 10), undefined, "nothing fits: no instructions");
   assert.match(
-    compactInstructions(before, 400) ?? "",
+    told(before, 400) ?? "",
     /from (the user message that begins "p3|your reply that begins "a[45]|your Bash call) /,
     "a cut inside a turn is named by its own row",
   );
@@ -380,6 +519,6 @@ console.log("compact-retain ok");
     bare,
     /Write the rest of the summary in the language of the newest of those messages/,
   );
-  const both = summaryInstructions(compactInstructions(before, 1_000_000));
+  const both = summaryInstructions(told(before, 1_000_000));
   assert.ok(both.startsWith(bare) && /Summarize only what comes before it/.test(both));
 }

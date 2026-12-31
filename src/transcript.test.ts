@@ -1899,3 +1899,30 @@ assert.equal(commandTitle("<local-command-stdout>Set model</local-command-stdout
 
   console.log("terminal interrupt ok");
 }
+
+{
+  // A compaction keeps an oversized tool result as a shortened copy under the same id. The fold
+  // shows the row that is whole.
+  const row = (uuid: string, type: string, content: unknown, extra: object = {}) =>
+    JSON.stringify({ uuid, type, message: { role: type, id: "m1", content }, ...extra });
+
+  const answer = (content: string) => [{ type: "tool_result", tool_use_id: "t1", content }];
+
+  const folded = foldTranscript(
+    [
+      row("u1", "user", "read it"),
+      row("a1", "assistant", [{ type: "tool_use", id: "t1", name: "Read", input: {} }]),
+      row("r1", "user", answer("all of it")),
+      row("r1", "user", answer("al […] it"), { trimmedCopy: true }),
+    ].join("\n"),
+  );
+
+  assert.deepEqual(
+    folded.turns.flatMap((t) =>
+      t.steps.flatMap((s) => [...s.results.values()].map((r) => r.content)),
+    ),
+    [[{ type: "text", text: "all of it" }]],
+  );
+
+  console.log("trimmed copy ok");
+}

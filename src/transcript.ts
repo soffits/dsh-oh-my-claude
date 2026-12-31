@@ -1052,7 +1052,8 @@ function foldRows(rows: ReadonlyArray<Rec>): FoldedTranscript {
   };
 
   for (const rec of rows) {
-    if (rec.isSidechain) {
+    // A copy a compaction shortened repeats a row that is there whole.
+    if (rec.isSidechain || rec.trimmedCopy === true) {
       continue;
     }
 

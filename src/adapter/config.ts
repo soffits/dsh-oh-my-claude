@@ -421,7 +421,7 @@ export const Config = z.object({
     .max(1)
     .default(0.35)
     .description(
-      "The most a model-requested compaction keeps word for word, as a share of the model's context window, whatever its tail level asks, so a small window keeps less. Automatic compaction keeps compaction-basic's retainTokens or retainRatio instead",
+      "The most a model-requested compaction keeps word for word, as a share of the model's context window, whatever its tail level asks, so a small window keeps less. A newest round larger than this is kept with its long tool results trimmed. Automatic compaction aims for compaction-basic's retainTokens or retainRatio, and may go past them up to this share",
     ),
   refusalAsFailure: z
     .boolean()

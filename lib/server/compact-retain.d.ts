@@ -5,6 +5,17 @@ export declare const DEFAULT_RETAIN_RATIO = 0.16;
  *  by the budget: the CLI's own records and attached files' base64 sit between the messages, in no
  *  proportion to their tokens, and a read that ends too early cuts the tail short. */
 export declare const RETENTION_READ: number;
+/** The tool that reads back what a compaction cut or left out (`compact-recall.ts`). */
+export declare const RECALL_TOOL = "compact_recall";
+/** How much of the newest conversation to keep, in tokens. */
+export interface TailSize {
+    /** What to come closest to. */
+    budget: number;
+    /** What not to exceed; a newest round that does is kept with its tool results trimmed. */
+    cap: number;
+    /** Whether the session has `compact_recall`, for the line that marks a cut. */
+    recall?: boolean;
+}
 /** Retention settings as dsh's compaction service holds them, global and per model. */
 export type RetentionSettings = NonNullable<CompactionService["config"]>;
 /**
@@ -31,7 +42,7 @@ export declare function estimateTokens(text: string): number;
  * actually kept are chosen again after the compaction (`widenPreserved`), by the same rule on the
  * same rows, so the two agree unless the transcript changed in between.
  */
-export declare function compactInstructions(text: string, budget: number): string | undefined;
+export declare function compactInstructions(text: string, size: TailSize): string | undefined;
 /**
  * What every summary carries about the people in the conversation. Claude Code's summary is
  * written in English and replaces the conversation itself, so without this the context after a
@@ -57,7 +68,8 @@ export declare const SKILL_INSTRUCTIONS: string;
 export declare const summaryInstructions: (...notes: Array<string | undefined>) => string;
 /** The boundary row as the CLI wrote it; only the metadata is touched. */
 /** The replacement for the compaction's boundary row, or why there is none. `start` and `end`
- *  are the boundary line's character range in the text it was found in, newline excluded. */
+ *  are the boundary line's character range in the text it was found in, newline excluded. `line` has
+ *  the shortened copies of kept rows before the boundary, a line each; `trimmed` is their number. */
 export type BoundaryEdit = {
     kind: "edit";
     start: number;
@@ -65,21 +77,23 @@ export type BoundaryEdit = {
     line: string;
     kept: number;
     tokens: number;
+    trimmed: number;
 } | {
     kind: "skip";
     why: string;
 };
 /**
- * The last compaction's boundary row with its kept list widened to the newest rows that fit
- * `budget`, read from the transcript's tail after the compaction. The rows are those that led up
- * to the compaction (the boundary's `logicalParentUuid`), and the kept rows keep their anchor:
- * the summary row, which the CLI splices them after. Skipped when the CLI already keeps as much,
- * when its own kept rows are not all inside the wider list (a shape this does not know), or when
- * there is no summary row to anchor to.
+ * The last compaction's boundary row with its kept list widened to the newest rows, as many as
+ * `size` allows (`retainedTail`), read from the transcript's tail after the compaction. The rows are
+ * those that led up to the compaction (the boundary's `logicalParentUuid`), and the kept rows keep
+ * their anchor: the summary row, which the CLI splices them after. Skipped when the CLI already keeps
+ * as much and within the cap, when its own kept rows are not all inside the wider list (a shape this
+ * does not know), or when there is no summary row to anchor to.
  */
-export declare function widenPreserved(text: string, budget: number): BoundaryEdit;
+export declare function widenPreserved(text: string, size: TailSize): BoundaryEdit;
 /** The rows the last compaction was meant to keep and did not, oldest first, each as its line in the
- *  transcript, and how many tokens short of the amount the kept ones are. */
+ *  transcript, and how many tokens short of the amount the kept ones are. A row kept as a trimmed
+ *  copy is one of them, whole. */
 export type UnkeptTail = {
     rows: Array<string>;
     short: number;

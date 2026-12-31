@@ -3,6 +3,7 @@
 // transcript when asked for, so nothing is stored for it and a restart loses nothing.
 import z from "@deepseek-ai/schemastery";
 import { estimateTokens } from "./compact-retain.js";
+import { RECALL_TOOL } from "./compact-retain.js";
 import type { UnkeptTail } from "./compact-retain.js";
 import { isRec } from "./decode.js";
 import type { JsonValue, ToolSchema } from "./dsh.js";
@@ -23,8 +24,8 @@ const SHORT_SHARE = 0.1;
 
 /** The tool as the bridge lists it; Claude Code sees it as `mcp__dsh__compact_recall`. */
 export const COMPACT_RECALL: ToolSchema = {
-  name: "compact_recall",
-  description: `Read back, word for word, the newest messages from before this session's last compaction that it was meant to keep but did not. Call it when a notice says some are missing, or when a detail from just before the compaction matters. The messages are numbered, oldest first, tool calls and results included, and a long one comes in parts with a number each. query returns only those containing that text, so prefer it over reading every page.`,
+  name: RECALL_TOOL,
+  description: `Read back, word for word, the newest messages from before this session's last compaction that it was meant to keep but did not. Call it when a notice says some are missing, when a tool result says its middle was cut, or when a detail from just before the compaction matters. The messages are numbered, oldest first, tool calls and results included, and a long one comes in parts with a number each. query returns only those containing that text, so prefer it over reading every page.`,
   parameters: {
     type: "object",
     properties: {
