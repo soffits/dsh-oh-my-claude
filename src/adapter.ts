@@ -12,6 +12,7 @@ import type { ToolMode } from "./rows-probe.js";
 import { errorText } from "./process.js";
 import { bindServerLocale } from "./locale.js";
 import { compactTool } from "./self-compact.js";
+import { bridgeToolsOn } from "./adapter/preset-tools.js";
 import { loadClientLocale } from "./client-locale.js";
 
 export { markBusy, takeInterrupted } from "./state.js";
@@ -439,6 +440,9 @@ export function apply(ctx: PluginContext, config: Schemastery.TypeT<typeof Confi
       dshLoading: (sessionId) =>
         adapter.ownerFor(sessionId).configFor(sessionId).toolLoading === "dsh",
       deferTools: (sessionId) => adapter.ownerFor(sessionId).configFor(sessionId).deferTools,
+      // The bridge's own tools are no dsh tools, so the session's preset decides them here.
+      ownTools: (sessionId) =>
+        bridgeToolsOn(adapter.ownerFor(sessionId).configFor(sessionId).bridgeTools),
       // A Claude process still running for a session dsh has no agent for (a keeper that outlived
       // a restart): dsh brings the agent back when the turn is continued.
       awaitsAgent: (sessionId) => adapter.hasLiveProcess(sessionId),

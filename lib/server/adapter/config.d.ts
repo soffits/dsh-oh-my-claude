@@ -32,6 +32,16 @@ export declare const boxFor: (sshHost: string | undefined, workspaceHost: string
  * run over SSH on that box regardless of the provider chosen, so a local provider does not sit in the
  * empty placeholder dir. */
 export declare function remoteWorkspaceFor(cwd: string): RemoteWorkspace | undefined;
+/** The tool settings an agent preset can have of its own (`presets`); a key left out keeps the
+ *  mount's value. Only what decides which tools a session's CLI is offered: nothing here changes
+ *  whose system prompt is sent, so the chat's row mask reads the mount as it always did. */
+export type PresetTools = {
+    builtinTools?: Array<string>;
+    bridgeTools?: Array<string>;
+    toolLoading?: "claude" | "dsh";
+    deferTools?: Array<string>;
+    followToolSet?: boolean;
+};
 /** Configuration shape produced by the Config schema with defaults applied. */
 export type Config = {
     command: string;
@@ -48,6 +58,8 @@ export type Config = {
     toolLoading: "claude" | "dsh";
     deferTools: Array<string>;
     followToolSet: boolean;
+    bridgeTools: Array<string>;
+    presets: Record<string, PresetTools>;
     addDirs: Array<string>;
     pluginDirs: Array<string>;
     pluginUrls: Array<string>;
@@ -126,6 +138,20 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     toolLoading: z<"claude" | "dsh", "claude" | "dsh", "defined">;
     deferTools: z<string[], string[], "defined">;
     followToolSet: z<boolean, boolean, "defined">;
+    bridgeTools: z<string[], string[], "defined">;
+    presets: z<import("@deepseek-ai/cosmokit").Dict<{
+        builtinTools?: string[] | null | undefined;
+        bridgeTools?: string[] | null | undefined;
+        toolLoading?: "claude" | "dsh" | null | undefined;
+        deferTools?: string[] | null | undefined;
+        followToolSet?: boolean | null | undefined;
+    } & import("@deepseek-ai/cosmokit").Dict, string>, import("@deepseek-ai/cosmokit").Dict<Schemastery.ObjectT<NoInfer<{
+        builtinTools: z<string[], string[], "plain">;
+        bridgeTools: z<string[], string[], "plain">;
+        toolLoading: z<"claude" | "dsh", "claude" | "dsh", "plain">;
+        deferTools: z<string[], string[], "plain">;
+        followToolSet: z<boolean, boolean, "plain">;
+    }>>, string>, "defined">;
     addDirs: z<string[], string[], "defined">;
     pluginDirs: z<string[], string[], "defined">;
     pluginUrls: z<string[], string[], "defined">;
@@ -191,6 +217,20 @@ export declare const Config: z<Schemastery.ObjectS<NoInfer<{
     toolLoading: z<"claude" | "dsh", "claude" | "dsh", "defined">;
     deferTools: z<string[], string[], "defined">;
     followToolSet: z<boolean, boolean, "defined">;
+    bridgeTools: z<string[], string[], "defined">;
+    presets: z<import("@deepseek-ai/cosmokit").Dict<{
+        builtinTools?: string[] | null | undefined;
+        bridgeTools?: string[] | null | undefined;
+        toolLoading?: "claude" | "dsh" | null | undefined;
+        deferTools?: string[] | null | undefined;
+        followToolSet?: boolean | null | undefined;
+    } & import("@deepseek-ai/cosmokit").Dict, string>, import("@deepseek-ai/cosmokit").Dict<Schemastery.ObjectT<NoInfer<{
+        builtinTools: z<string[], string[], "plain">;
+        bridgeTools: z<string[], string[], "plain">;
+        toolLoading: z<"claude" | "dsh", "claude" | "dsh", "plain">;
+        deferTools: z<string[], string[], "plain">;
+        followToolSet: z<boolean, boolean, "plain">;
+    }>>, string>, "defined">;
     addDirs: z<string[], string[], "defined">;
     pluginDirs: z<string[], string[], "defined">;
     pluginUrls: z<string[], string[], "defined">;

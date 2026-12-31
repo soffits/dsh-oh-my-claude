@@ -740,6 +740,20 @@ export declare class ClaudeCodeAdapter extends LlmAdapter {
         toolLoading: import("@deepseek-ai/schemastery").default<"claude" | "dsh", "claude" | "dsh", "defined">;
         deferTools: import("@deepseek-ai/schemastery").default<string[], string[], "defined">;
         followToolSet: import("@deepseek-ai/schemastery").default<boolean, boolean, "defined">;
+        bridgeTools: import("@deepseek-ai/schemastery").default<string[], string[], "defined">;
+        presets: import("@deepseek-ai/schemastery").default<import("@deepseek-ai/cosmokit").Dict<{
+            builtinTools?: string[] | null | undefined;
+            bridgeTools?: string[] | null | undefined;
+            toolLoading?: "claude" | "dsh" | null | undefined;
+            deferTools?: string[] | null | undefined;
+            followToolSet?: boolean | null | undefined;
+        } & import("@deepseek-ai/cosmokit").Dict, string>, import("@deepseek-ai/cosmokit").Dict<Schemastery.ObjectT<NoInfer<{
+            builtinTools: import("@deepseek-ai/schemastery").default<string[], string[], "plain">;
+            bridgeTools: import("@deepseek-ai/schemastery").default<string[], string[], "plain">;
+            toolLoading: import("@deepseek-ai/schemastery").default<"claude" | "dsh", "claude" | "dsh", "plain">;
+            deferTools: import("@deepseek-ai/schemastery").default<string[], string[], "plain">;
+            followToolSet: import("@deepseek-ai/schemastery").default<boolean, boolean, "plain">;
+        }>>, string>, "defined">;
         addDirs: import("@deepseek-ai/schemastery").default<string[], string[], "defined">;
         pluginDirs: import("@deepseek-ai/schemastery").default<string[], string[], "defined">;
         pluginUrls: import("@deepseek-ai/schemastery").default<string[], string[], "defined">;

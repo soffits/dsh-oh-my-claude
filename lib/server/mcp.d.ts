@@ -145,10 +145,10 @@ export interface RpcEnv {
     agent: Agent;
     signal: AbortSignal;
     version: string;
-    open?: (args: OpenSessionArgs) => Promise<string>;
+    open?: ((args: OpenSessionArgs) => Promise<string>) | undefined;
     /** prompt_session and wait_session; each is offered only when given, like `open`. */
-    prompt?: (args: Record<string, JsonValue>) => Promise<string>;
-    wait?: (args: Record<string, JsonValue>) => Promise<string>;
+    prompt?: ((args: Record<string, JsonValue>) => Promise<string>) | undefined;
+    wait?: ((args: Record<string, JsonValue>) => Promise<string>) | undefined;
     /** compact_recall, offered when given. */
     recall?: ((args: Record<string, JsonValue>) => Promise<string>) | undefined;
     relay?: (name: string, args: Record<string, JsonValue>, signal: AbortSignal, toolUseId: string | undefined) => Promise<RelayResult | undefined> | undefined;
@@ -187,6 +187,9 @@ export interface BridgeOptions {
     dshLoading?: (sessionId: string) => boolean;
     /** A session's `deferTools` patterns (only read with `toolLoading: dsh`). */
     deferTools?: (sessionId: string) => ReadonlyArray<string>;
+    /** The bridge's own tools a session is offered, by name (`bridgeTools`, per agent preset through
+     *  `presets`). Every one of them when not given. One left out is neither listed nor run. */
+    ownTools?: (sessionId: string) => ReadonlySet<string>;
     /** Path of a file holding the bridge key; created once, reused across restarts. */
     keyFile?: string;
     /** Path of a file holding the loopback listener's port, so a restart rebinds the same port and
@@ -241,4 +244,4 @@ export declare function probeRoute(base: string, key: string): Promise<"open" | 
  *  with, and the web port is the one address that is fixed by configuration. From the mount on, the
  *  route is probed until something answers there, and when another plugin's gate answers it instead of the bridge
  *  (dsh-remote's login check, #338) the loopback listener starts and `base` moves to it. */
-export declare function registerMcpBridge(ctx: PluginContext, { log, version, relay, recall, mode, builtins, dshLoading, deferTools, keyFile, portFile, awaitsAgent, agentWaitMs, }: BridgeOptions): Promise<McpBridge>;
+export declare function registerMcpBridge(ctx: PluginContext, { log, version, relay, recall, mode, builtins, dshLoading, deferTools, ownTools, keyFile, portFile, awaitsAgent, agentWaitMs, }: BridgeOptions): Promise<McpBridge>;

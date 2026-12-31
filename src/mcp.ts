@@ -21,7 +21,7 @@ import type { Server } from "node:http";
 import { dirname, join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readBody } from "./sessions.js";
-import { KEY_HEADER } from "./mcp-config.js";
+import { KEY_HEADER, OWN_TOOL_NAMES } from "./mcp-config.js";
 
 // The header name lives in mcp-config.ts, a leaf, so the CLI argument builder can read it without
 // importing this module, whose route helpers lead back to the adapter.
@@ -798,10 +798,10 @@ export interface RpcEnv {
   agent: Agent;
   signal: AbortSignal;
   version: string;
-  open?: (args: OpenSessionArgs) => Promise<string>;
+  open?: ((args: OpenSessionArgs) => Promise<string>) | undefined;
   /** prompt_session and wait_session; each is offered only when given, like `open`. */
-  prompt?: (args: Record<string, JsonValue>) => Promise<string>;
-  wait?: (args: Record<string, JsonValue>) => Promise<string>;
+  prompt?: ((args: Record<string, JsonValue>) => Promise<string>) | undefined;
+  wait?: ((args: Record<string, JsonValue>) => Promise<string>) | undefined;
   /** compact_recall, offered when given. */
   recall?: ((args: Record<string, JsonValue>) => Promise<string>) | undefined;
   relay?: (
@@ -1135,6 +1135,9 @@ export interface BridgeOptions {
   dshLoading?: (sessionId: string) => boolean;
   /** A session's `deferTools` patterns (only read with `toolLoading: dsh`). */
   deferTools?: (sessionId: string) => ReadonlyArray<string>;
+  /** The bridge's own tools a session is offered, by name (`bridgeTools`, per agent preset through
+   *  `presets`). Every one of them when not given. One left out is neither listed nor run. */
+  ownTools?: (sessionId: string) => ReadonlySet<string>;
   /** Path of a file holding the bridge key; created once, reused across restarts. */
   keyFile?: string;
   /** Path of a file holding the loopback listener's port, so a restart rebinds the same port and
@@ -1400,6 +1403,7 @@ export function registerMcpBridge(
     builtins,
     dshLoading,
     deferTools,
+    ownTools,
     keyFile,
     portFile,
     awaitsAgent,
@@ -1503,15 +1507,28 @@ export function registerMcpBridge(
         return send(res, 404, { error: `no live agent for session ${sessionId}` });
       }
 
+      // Asked per request, not once per process: the preset that decides it is read again each
+      // turn, and a call for a tool the session is not offered has to be refused whenever it comes.
+      const offered = ownTools?.(sessionId) ?? OWN_TOOL_NAMES;
+
       const env: RpcEnv = {
         tools: host.tools,
         agent,
         signal: controller.signal,
         version,
-        open: (args) => openSession(host.openHost, agent, args, controller.signal),
-        prompt: (args) => promptSession(host.promptHost, agent, args, controller.signal),
-        wait: (args) => waitSession(host.openHost, agent, args, controller.signal),
-        recall: recall ? (args) => recall(sessionId, args) : undefined,
+        open: offered.has(OPEN_SESSION.name)
+          ? (args) => openSession(host.openHost, agent, args, controller.signal)
+          : undefined,
+        prompt: offered.has(PROMPT_SESSION.name)
+          ? (args) => promptSession(host.promptHost, agent, args, controller.signal)
+          : undefined,
+        wait: offered.has(WAIT_SESSION.name)
+          ? (args) => waitSession(host.openHost, agent, args, controller.signal)
+          : undefined,
+        recall:
+          recall && offered.has(COMPACT_RECALL.name)
+            ? (args) => recall(sessionId, args)
+            : undefined,
         relay: relay
           ? (name, args, signal, toolUseId) => relay(sessionId, name, args, signal, toolUseId)
           : undefined,
@@ -1829,7 +1846,10 @@ export function registerMcpBridge(
                 const agent = agents.get(asSessionId(sessionId));
                 const hidden = builtins ? hiddenFor(builtins(sessionId)) : HIDDEN;
 
-                return agent ? [...bridgedSchemas(tools, agent, hidden), ...OWN_TOOLS] : undefined;
+                const offered = ownTools?.(sessionId) ?? OWN_TOOL_NAMES;
+                const own = OWN_TOOLS.filter((t) => offered.has(t.name));
+
+                return agent ? [...bridgedSchemas(tools, agent, hidden), ...own] : undefined;
               } catch {
                 return undefined;
               }
