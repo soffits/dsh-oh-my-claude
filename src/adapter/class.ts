@@ -95,6 +95,7 @@ import { forkSourceOf } from "./fork-source.js";
 import { CLAUDE_MDS_OFF, dshRules, usesDshInstructions } from "./instruction-files.js";
 import { ISOLATED_ENV, engineConfigFor, engineDigest } from "./isolate.js";
 import { engineOverlay, presetOfSession } from "./engine-mode.js";
+import { presetOverlay } from "./preset-tools.js";
 import { memoryIndexBlock, readMemoryIndex } from "./memory-index.js";
 import type { MemoryIndexRead } from "./memory-index.js";
 import { argsForLog, promptArgsFor } from "./prompt-file.js";
@@ -3450,7 +3451,16 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   /** The config `sessionId`'s turns run on, as its last `prepare` worked it out; the plugin's own
    *  config before a session's first turn, for a side call, and for a session not in engine mode. */
   configFor(sessionId: string | undefined): ClaudeCodeAdapter["config"] {
-    return (sessionId ? this.sessionConfigs.get(sessionId) : undefined) ?? this.config;
+    if (!sessionId) {
+      return this.config;
+    }
+
+    // A session with no turn of its own yet in this process (a keeper that outlived a restart, a
+    // call that reaches the bridge first) still gets its preset's tools: the map needs no file read.
+    return (
+      this.sessionConfigs.get(sessionId) ??
+      presetOverlay(this.config, this.config.presets, presetOfSession(this.ctx, sessionId))
+    );
   }
 
   /**
@@ -3464,7 +3474,11 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     }
 
     const hints = await readHints(join(STATE_DIR, "hints.json")).catch(() => ({}));
-    const cfg = engineOverlay(this.config, hints, presetOfSession(this.ctx, sessionId));
+    const preset = presetOfSession(this.ctx, sessionId);
+    // The preset's own tool settings first, then engine mode over them: a preset someone ticks in
+    // Settings still gets the whole engine bundle.
+    const own = presetOverlay(this.config, this.config.presets, preset);
+    const cfg = engineOverlay(own, hints, preset);
 
     if (cfg === this.config) {
       this.sessionConfigs.delete(sessionId);

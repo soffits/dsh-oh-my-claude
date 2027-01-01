@@ -92,6 +92,17 @@ export function remoteWorkspaceFor(cwd: string): RemoteWorkspace | undefined {
   return remoteWorkspaces.find((w) => w.path === cwd);
 }
 
+/** The tool settings an agent preset can have of its own (`presets`); a key left out keeps the
+ *  mount's value. Only what decides which tools a session's CLI is offered: nothing here changes
+ *  whose system prompt is sent, so the chat's row mask reads the mount as it always did. */
+export type PresetTools = {
+  builtinTools?: Array<string>;
+  bridgeTools?: Array<string>;
+  toolLoading?: "claude" | "dsh";
+  deferTools?: Array<string>;
+  followToolSet?: boolean;
+};
+
 /** Configuration shape produced by the Config schema with defaults applied. */
 export type Config = {
   command: string;
@@ -115,6 +126,8 @@ export type Config = {
   toolLoading: "claude" | "dsh";
   deferTools: Array<string>;
   followToolSet: boolean;
+  bridgeTools: Array<string>;
+  presets: Record<string, PresetTools>;
   addDirs: Array<string>;
   pluginDirs: Array<string>;
   pluginUrls: Array<string>;
@@ -239,6 +252,28 @@ export const Config = z.object({
     .default(false)
     .description(
       "Start a new Claude process (resuming the same conversation) before a session's next turn when the dsh tools the bridge offers it changed: a tool added or removed by a plugin, an MCP server or a dsh update, or a changed parameter schema or deferral. Claude Code lists a server's tools once, when it starts, so without this a new tool shows up only after the process happens to restart",
+    ),
+  bridgeTools: z
+    .array(z.string())
+    .default(["default"])
+    .description(
+      "The bridge's own tools, which are not dsh tools and so follow no agent preset's tool list: open_session, prompt_session and wait_session start, message and read other sessions, and compact_recall reads what a compaction left out. 'default' for all of them, or the names to keep, or an empty list for none. A tool left out is neither listed nor run",
+    ),
+  presets: z
+    .dict(
+      // Each list is a one-member union: a bare `z.array` fills a key left out with `[]`, which
+      // here would switch every built-in off for a preset that only meant to set another key.
+      z.object({
+        builtinTools: z.union([z.array(z.string())]),
+        bridgeTools: z.union([z.array(z.string())]),
+        toolLoading: z.union(["claude", "dsh"]),
+        deferTools: z.union([z.array(z.string())]),
+        followToolSet: z.boolean(),
+      }),
+    )
+    .default({})
+    .description(
+      "Tool settings per agent preset, by preset id: a session under that preset runs on these in place of the mount's builtinTools, bridgeTools, toolLoading, deferTools and followToolSet; a key left out keeps the mount's value, and a session under any other preset is untouched. For a preset whose tool list is the whole of what its sessions may do, set bridgeTools to [] and builtinTools to [ToolSearch] or []",
     ),
   addDirs: z.array(z.string()).default([]).description("Extra --add-dir directories"),
   pluginDirs: z
